@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <script src="https://www.youtube.com/game_api/v1"></script>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>3D Hex Snakes</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #000000;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        overscroll-behavior: none;
+      }
+      #game-root {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        background: #000000;
+        touch-action: none;
+        overflow: hidden;
+      }
+      canvas {
+        display: block;
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+      #hud-canvas {
+        pointer-events: none;
+        z-index: 2;
+      }
+      #webgl-fallback {
+        display: none;
+        position: absolute;
+        inset: 0;
+        z-index: 10;
+        background: #000000;
+        color: #ffffff;
+        font-family: monospace;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 24px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="game-root">
+      <div id="webgl-fallback">WebGL is unavailable in this browser environment.</div>
+    </div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>
