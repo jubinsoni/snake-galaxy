@@ -15,19 +15,36 @@ function bootstrap(): void {
   synth.setAudioEnabled(bridge.isAudioEnabled());
 
   let sdkPaused = false;
+  let contextLostPaused = false;
   let lastTimestamp = performance.now();
+  let boostWaveCooldown = 0;
+
+  const isRuntimePaused = () => sdkPaused || contextLostPaused;
+
+  const syncAudioGate = () => {
+    const paused = isRuntimePaused() || engine.phase === 'paused';
+    synth.setPaused(paused);
+    synth.setAudioEnabled(bridge.isAudioEnabled());
+  };
 
   const sceneRenderer = new SceneRenderer(
     root,
     () => {
-      sdkPaused = true;
-      synth.setPaused(true);
-      engine.setPaused(true);
+      contextLostPaused = true;
+      if (engine.phase === 'playing') {
+        engine.setPaused(true);
+      }
+      syncAudioGate();
     },
     () => {
-      sdkPaused = false;
+      contextLostPaused = false;
       lastTimestamp = performance.now();
-      synth.setPaused(false);
+      if (!sdkPaused) {
+        if (engine.phase === 'paused') {
+          engine.setPaused(false);
+        }
+      }
+      syncAudioGate();
     }
   );
 
@@ -43,7 +60,22 @@ function bootstrap(): void {
     onPathComplete: (mult) => synth.playPathComplete(mult),
     onLetterPickup: () => synth.playLetterPickup(),
     onRoomTransition: () => synth.playRoomTransition(),
-    onBoost: () => synth.playBoostPulse(),
+    onPowerUp: () => synth.playPowerUp(),
+    onShieldBreak: () => synth.playShieldBreak(),
+    onMenuMove: () => synth.playMenuMove(),
+    onBoost: () => {
+      synth.playBoostPulse();
+      if (boostWaveCooldown <= 0) {
+        boostWaveCooldown = 0.28;
+        sceneRenderer.spawnShockwave(
+          engine.headWorld.x,
+          engine.headElevation + 0.04,
+          engine.headWorld.z,
+          'white'
+        );
+      }
+    },
+    onShockwave: (x, y, z, color) => sceneRenderer.spawnShockwave(x, y, z, color),
     onShatter: (ev) => sceneRenderer.spawnShatter(ev),
     onCrash: (_reason, finalScore) => {
       synth.playCrash();
@@ -55,12 +87,6 @@ function bootstrap(): void {
   void bridge.loadHighScore().then((best) => {
     engine.setHighScore(best);
   });
-
-  const syncAudioGate = () => {
-    const paused = sdkPaused || engine.phase === 'paused';
-    synth.setPaused(paused);
-    synth.setAudioEnabled(bridge.isAudioEnabled());
-  };
 
   bridge.onAudioChange((enabled) => {
     synth.setAudioEnabled(enabled);
@@ -77,18 +103,42 @@ function bootstrap(): void {
   bridge.onResume(() => {
     sdkPaused = false;
     lastTimestamp = performance.now();
-    if (engine.phase === 'paused') {
+    if (!contextLostPaused && engine.phase === 'paused') {
       engine.setPaused(false);
     }
     syncAudioGate();
   });
 
+  const startSelectedGame = () => {
+    lastTimestamp = performance.now();
+    sceneRenderer.resetTransientVisuals();
+    engine.startNewGame(engine.selectedStartRoom);
+    syncAudioGate();
+  };
+
+  const toggleUserPause = () => {
+    if (isRuntimePaused()) return;
+    if (engine.phase === 'playing') {
+      engine.setPaused(true);
+    } else if (engine.phase === 'paused') {
+      lastTimestamp = performance.now();
+      engine.setPaused(false);
+    }
+    syncAudioGate();
+  };
+
   const startOrRestart = (): boolean => {
     if (engine.phase === 'title') {
-      lastTimestamp = performance.now();
-      sceneRenderer.resetTransientVisuals();
-      engine.startNewGame();
-      syncAudioGate();
+      if (engine.menuSubscreen !== 'main') {
+        engine.menuBack();
+        return true;
+      }
+      const started = engine.menuConfirm();
+      if (started) {
+        lastTimestamp = performance.now();
+        sceneRenderer.resetTransientVisuals();
+        syncAudioGate();
+      }
       return true;
     } else if (engine.phase === 'gameover') {
       lastTimestamp = performance.now();
@@ -96,7 +146,7 @@ function bootstrap(): void {
       engine.restart();
       syncAudioGate();
       return true;
-    } else if (engine.phase === 'paused' && !sdkPaused) {
+    } else if (engine.phase === 'paused' && !isRuntimePaused()) {
       lastTimestamp = performance.now();
       engine.setPaused(false);
       syncAudioGate();
@@ -106,20 +156,62 @@ function bootstrap(): void {
   };
 
   attachInputController(root, {
+    isTitlePhase: () => engine.phase === 'title',
+    isPlayingPhase: () => engine.phase === 'playing',
+    onMenuMove: (delta) => engine.menuMove(delta),
+    onMenuAdjust: (delta) => engine.menuAdjust(delta),
+    onMenuConfirm: () => {
+      const started = engine.menuConfirm();
+      if (started) {
+        lastTimestamp = performance.now();
+        sceneRenderer.resetTransientVisuals();
+        syncAudioGate();
+      }
+      return started;
+    },
+    onMenuBack: () => engine.menuBack(),
+    onPointerHitTitle: (x, y) => {
+      const action = hudRenderer.hitTestTitleAction(x, y);
+      if (!action) return false;
+      if (action === 'start') {
+        engine.menuSelection = 0;
+        startSelectedGame();
+      } else if (action === 'room_prev') {
+        engine.menuSelection = 1;
+        engine.menuAdjust(-1);
+      } else if (action === 'room_next') {
+        engine.menuSelection = 1;
+        engine.menuAdjust(1);
+      } else if (action === 'room_select') {
+        engine.menuSelection = 1;
+        startSelectedGame();
+      } else if (action === 'high_scores') {
+        engine.menuSelection = 2;
+        engine.menuConfirm();
+      } else if (action === 'instructions') {
+        engine.menuSelection = 3;
+        engine.menuConfirm();
+      } else if (action === 'back') {
+        engine.menuBack();
+      }
+      return true;
+    },
+    onPointerHitPause: (x, y) => {
+      if (!hudRenderer.hitTestPauseButton(x, y)) return false;
+      toggleUserPause();
+      return true;
+    },
     onTurnLeft: () => engine.queueTurn(-1),
     onTurnRight: () => engine.queueTurn(1),
     onBoostChange: (held) => engine.setBoost(held),
     onBrakeChange: (held) => engine.setBrake(held),
     onStartOrRestart: startOrRestart,
-    onTogglePause: () => {
-      if (sdkPaused) return;
+    onTogglePause: toggleUserPause,
+    onVisibilityPause: () => {
       if (engine.phase === 'playing') {
         engine.setPaused(true);
-      } else if (engine.phase === 'paused') {
-        lastTimestamp = performance.now();
-        engine.setPaused(false);
+        syncAudioGate();
       }
-      syncAudioGate();
     },
     onAnyGesture: () => {
       synth.unlockFromGesture();
@@ -135,7 +227,6 @@ function bootstrap(): void {
   window.addEventListener('resize', handleResize);
   handleResize();
 
-  // Expose typed read-only debug seam for E2E verification
   window.__GAME_DEBUG__ = {
     getSnapshot: () => engine.getDebugSnapshot(synth.isSoundActive)
   };
@@ -146,9 +237,13 @@ function bootstrap(): void {
     requestAnimationFrame(frame);
     const rawDt = Math.max(0, (now - lastTimestamp) / 1000);
     lastTimestamp = now;
-    const dt = sdkPaused ? 0 : Math.min(rawDt, 0.05);
+    const paused = isRuntimePaused();
+    const dt = paused ? 0 : Math.min(rawDt, 0.05);
 
-    if (!sdkPaused) {
+    if (!paused) {
+      if (boostWaveCooldown > 0) {
+        boostWaveCooldown = Math.max(0, boostWaveCooldown - dt);
+      }
       engine.step(dt);
       synth.tick(dt);
     }

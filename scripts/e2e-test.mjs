@@ -491,7 +491,157 @@ async function run() {
     await diagB.assertZeroErrors('Check B (Local fallback 16:9)');
     await contextB.close();
 
-    console.log('\nPASS: All E2E browser checks (Check A + Check B) succeeded with zero errors!');
+    // =========================================================================
+    // CHECK C: Title Menu Navigation, Dome Room, Pause [||] Tap, Audio Gate, Retry Tap
+    // =========================================================================
+    console.log('--- Check C: Menu Nav, Dome Elevation, Pause Tap, Audio Gate & Retry Tap ---');
+    const contextC = await browser.newContext({
+      viewport: { width: 450, height: 800 },
+      deviceScaleFactor: 1
+    });
+    const pageC = await contextC.newPage();
+    const diagC = await attachDiagnostics(pageC, baseUrl);
+    await diagC.installRoute(buildMockYtSdkScript());
+
+    await pageC.goto(`${baseUrl}/index.html`, { waitUntil: 'domcontentloaded' });
+    await pageC.waitForFunction(() => Boolean(window.__GAME_DEBUG__));
+
+    snap = await pageC.evaluate(() => window.__GAME_DEBUG__.getSnapshot());
+    assert.equal(snap.phase, 'title', 'Check C: Initial phase should be title');
+
+    // 1a. Keyboard menu navigation: ArrowDown -> SELECT ROOM, ArrowRight x3 -> Room 4 (VIOLET DOME)
+    await pageC.keyboard.press('ArrowDown');
+    await pageC.keyboard.press('ArrowRight');
+    await pageC.keyboard.press('ArrowRight');
+    await pageC.keyboard.press('ArrowRight');
+
+    // 1b. Open HIGH SCORES subscreen and return via Escape
+    await pageC.keyboard.press('ArrowDown');
+    await pageC.keyboard.press('Enter');
+    await pageC.waitForTimeout(100);
+    snap = await pageC.evaluate(() => window.__GAME_DEBUG__.getSnapshot());
+    assert.equal(snap.phase, 'title', 'HIGH SCORES subscreen should remain in title phase');
+    await pageC.keyboard.press('Escape');
+    await pageC.waitForTimeout(80);
+
+    // 1c. Open HOW TO PLAY subscreen and return via Escape
+    await pageC.keyboard.press('ArrowDown');
+    await pageC.keyboard.press('Enter');
+    await pageC.waitForTimeout(100);
+    snap = await pageC.evaluate(() => window.__GAME_DEBUG__.getSnapshot());
+    assert.equal(snap.phase, 'title', 'HOW TO PLAY subscreen should remain in title phase');
+    await pageC.keyboard.press('Escape');
+    await pageC.waitForTimeout(80);
+
+    // 1d. Navigate back up to SELECT ROOM (still Room 4: VIOLET DOME) and launch via Enter
+    await pageC.keyboard.press('ArrowUp');
+    await pageC.keyboard.press('ArrowUp');
+    await pageC.keyboard.press('Enter');
+
+    snap = await waitUntil(
+      pageC,
+      (s) => s.phase === 'playing' && s.roomNumber === 4,
+      'Check C: Room 4 (VIOLET DOME) launched in playing phase'
+    );
+    assert.equal(snap.roomNumber, 4, `Expected roomNumber === 4, got ${snap.roomNumber}`);
+    assert.ok(
+      typeof snap.elevation === 'number' && snap.elevation > 0,
+      `Expected non-zero dome elevation in Room 4, got ${snap.elevation}`
+    );
+
+    // Wait briefly for snake to climb dome terrain & collect first crystal
+    snap = await waitUntil(
+      pageC,
+      (s) => s.score > 0 && typeof s.elevation === 'number' && s.elevation > 0.45,
+      'Check C: Room 4 dome elevation > 0.45 and crystal eaten'
+    );
+    console.log(
+      `Room 4 dome active: room=${snap.roomNumber}, score=${snap.score}, elevation=${snap.elevation.toFixed(3)}`
+    );
+
+    const shot6 = join(CAPTURE_DIR, '06_violet_dome_portrait.png');
+    await pageC.screenshot({ path: shot6 });
+    capturedFiles.push(shot6);
+    console.log(`Captured: ${shot6}`);
+
+    // 2. Tap/click top-right Pause [||] button without triggering an unintended right turn
+    const widthC = 450;
+    const heightC = 800;
+    const minDimC = Math.min(widthC, heightC);
+    const padXC = Math.max(12, Math.round(widthC * 0.032));
+    const topYC = Math.max(14, Math.round(heightC * 0.032));
+    const scoreHC = Math.max(22, Math.min(40, Math.round(minDimC * 0.068)));
+    const multHC = Math.max(16, Math.round(scoreHC * 0.68));
+    const btnSizeC = Math.max(24, Math.min(34, Math.round(minDimC * 0.056)));
+    const pauseClickX = widthC - padXC - btnSizeC * 0.5;
+    const pauseClickY = topYC + multHC + 12 + btnSizeC * 0.5;
+
+    const headingBeforePause = snap.heading;
+    await pageC.mouse.click(pauseClickX, pauseClickY);
+    snap = await waitUntil(
+      pageC,
+      (s) => s.phase === 'paused' && s.paused === true,
+      'Check C: Pause [||] button tap paused gameplay'
+    );
+    assert.equal(
+      snap.heading,
+      headingBeforePause,
+      `Pause [||] tap must not trigger unintended turn (expected heading ${headingBeforePause}, got ${snap.heading})`
+    );
+    await pageC.waitForTimeout(220);
+    snap = await pageC.evaluate(() => window.__GAME_DEBUG__.getSnapshot());
+    assert.equal(snap.phase, 'paused', 'Check C: Should remain paused before resume tap');
+
+    // Resume via tap on center overlay and verify no unintended turn
+    await pageC.mouse.click(widthC * 0.5, heightC * 0.5);
+    snap = await waitUntil(
+      pageC,
+      (s) => s.phase === 'playing' && s.paused === false,
+      'Check C: Tap resumed gameplay cleanly'
+    );
+    assert.equal(
+      snap.heading,
+      headingBeforePause,
+      `Resume tap must not trigger unintended turn (expected heading ${headingBeforePause}, got ${snap.heading})`
+    );
+
+    // 3. SDK onPause -> onResume while audioEnabled === false keeps audioActive === false
+    await pageC.evaluate(() => window.__YT_MOCK__.setAudioEnabled(false));
+    snap = await waitUntil(pageC, (s) => s.audioActive === false, 'Check C: audioActive === false');
+    await pageC.evaluate(() => window.__YT_MOCK__.triggerPause());
+    await waitUntil(pageC, (s) => s.phase === 'paused' && s.paused === true, 'Check C: SDK onPause paused');
+    await pageC.evaluate(() => window.__YT_MOCK__.triggerResume());
+    snap = await waitUntil(
+      pageC,
+      (s) => s.phase === 'playing' && s.paused === false,
+      'Check C: SDK onResume resumed'
+    );
+    await pageC.waitForTimeout(100);
+    snap = await pageC.evaluate(() => window.__GAME_DEBUG__.getSnapshot());
+    assert.equal(
+      snap.audioActive,
+      false,
+      'Check C: SDK onPause -> onResume with audioEnabled === false must keep audioActive === false'
+    );
+
+    // 4. Trigger Game Over and tap Retry CTA to verify clean reset (score === 0, multiplier === 1, playing)
+    await pageC.keyboard.down('ArrowUp');
+    await waitUntil(pageC, (s) => s.phase === 'gameover', 'Check C: Game Over reached', 12000, 50);
+    await pageC.keyboard.up('ArrowUp');
+
+    await pageC.mouse.click(widthC * 0.5, heightC * 0.84);
+    snap = await waitUntil(pageC, (s) => s.phase === 'playing', 'Check C: Tap Retry resumed playing');
+    assert.equal(snap.score, 0, `Check C: Tap Retry must reset score to 0, got ${snap.score}`);
+    assert.equal(snap.multiplier, 1, `Check C: Tap Retry must reset multiplier to 1, got ${snap.multiplier}`);
+    assert.equal(snap.roomNumber, 4, `Check C: Tap Retry preserves selected start room 4, got ${snap.roomNumber}`);
+    await pageC.waitForTimeout(300);
+    snap = await pageC.evaluate(() => window.__GAME_DEBUG__.getSnapshot());
+    assert.equal(snap.phase, 'playing', 'Check C: Retried run must not crash on frame 1');
+
+    await diagC.assertZeroErrors('Check C (Menu, Dome, Pause Tap, Audio Gate, Retry)');
+    await contextC.close();
+
+    console.log('\nPASS: All E2E browser checks (Check A + Check B + Check C) succeeded with zero errors!');
     console.log('Captured screenshots:');
     for (const f of capturedFiles) {
       console.log(`  - ${f}`);

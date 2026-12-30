@@ -5,6 +5,19 @@ export interface HexCoord {
   r: number;
 }
 
+export type RoomTheme = 'inferno' | 'crimson' | 'cyber_teal' | 'violet_void' | 'dome_dusk';
+
+export type PowerUpKind = 'magnet' | 'shield' | 'overdrive';
+
+export interface PowerUpPickup {
+  id: string;
+  kind: PowerUpKind;
+  q: number;
+  r: number;
+  roomIndex: number;
+  collected: boolean;
+}
+
 export type TileKind =
   | 'floor'
   | 'path_blue'
@@ -18,8 +31,10 @@ export interface RoomTile {
   q: number;
   r: number;
   roomIndex: number;
-  baseTheme: 'orange' | 'red';
+  baseTheme: RoomTheme;
   kind: TileKind;
+  elevation: number;
+  colorOverride?: number;
   hasObstacle: boolean;
   crystalActive: boolean;
   pathId: number;
@@ -52,9 +67,18 @@ export interface TrailSample {
   x: number;
   z: number;
   yaw: number;
+  y?: number;
 }
 
 export type CrashReason = 'wall' | 'void' | 'self';
+
+export interface ActivePowerUpHud {
+  kind: PowerUpKind;
+  remaining: number;
+  duration: number;
+}
+
+export type MenuSubscreen = 'main' | 'high_scores' | 'instructions';
 
 export interface HudSnapshot {
   phase: GamePhase;
@@ -67,6 +91,8 @@ export interface HudSnapshot {
   boostEnergy: number;
   radarAngle: number;
   roomNumber: number;
+  roomName: string;
+  bestRoomReached: number;
   lettersCollected: boolean[];
   snakesBannerTimer: number;
   activeLetterIndex: number;
@@ -76,6 +102,13 @@ export interface HudSnapshot {
   exitUnlocked: boolean;
   roomTransitionTimer: number;
   voidLeaping: boolean;
+  activePowerUp: ActivePowerUpHud | null;
+  shieldActive: boolean;
+  menuSelection: number;
+  selectedStartRoom: number;
+  selectedStartRoomName: string;
+  menuSubscreen: MenuSubscreen;
+  objectiveBearing: number;
 }
 
 export interface PlayablesBridge {
@@ -108,6 +141,8 @@ export interface GameDebugSnapshot {
   audioActive: boolean;
   lettersCollected: boolean[];
   crashReason?: CrashReason;
+  activePowerUp?: PowerUpKind | null;
+  elevation?: number;
 }
 
 declare global {

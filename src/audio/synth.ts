@@ -111,6 +111,23 @@ export class RetroSynth {
     this.tone(160, 40, 0.42, 'square', 0.2, 0.04);
   }
 
+  public playMenuMove(): void {
+    if (!this.isSoundActive || !this.ctx || !this.masterGain) return;
+    this.tone(620, 740, 0.04, 'triangle', 0.12);
+  }
+
+  public playPowerUp(): void {
+    if (!this.isSoundActive || !this.ctx || !this.masterGain) return;
+    this.tone(440, 660, 0.09, 'triangle', 0.16, 0);
+    this.tone(660, 880, 0.11, 'square', 0.14, 0.06);
+  }
+
+  public playShieldBreak(): void {
+    if (!this.isSoundActive || !this.ctx || !this.masterGain) return;
+    this.tone(480, 140, 0.22, 'sawtooth', 0.22, 0);
+    this.tone(320, 90, 0.24, 'square', 0.16, 0.03);
+  }
+
   private tone(
     startFreq: number,
     endFreq: number,

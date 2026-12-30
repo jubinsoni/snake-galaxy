@@ -1,10 +1,19 @@
 export interface InputCallbacks {
+  isTitlePhase: () => boolean;
+  isPlayingPhase: () => boolean;
+  onMenuMove: (delta: -1 | 1) => void;
+  onMenuAdjust: (delta: -1 | 1) => void;
+  onMenuConfirm: () => boolean;
+  onMenuBack: () => boolean;
+  onPointerHitTitle?: (x: number, y: number) => boolean;
+  onPointerHitPause?: (x: number, y: number) => boolean;
   onTurnLeft: () => void;
   onTurnRight: () => void;
   onBoostChange: (held: boolean) => void;
   onBrakeChange: (held: boolean) => void;
   onStartOrRestart: () => boolean;
   onTogglePause: () => void;
+  onVisibilityPause?: () => void;
   onAnyGesture: () => void;
 }
 
@@ -18,6 +27,15 @@ export function attachInputController(
   let swiped = false;
   let activePointerId: number | null = null;
   let boostFromPointer = false;
+
+  const releaseHeldInputs = () => {
+    callbacks.onBoostChange(false);
+    callbacks.onBrakeChange(false);
+    boostFromPointer = false;
+    pointerDown = false;
+    activePointerId = null;
+    swiped = false;
+  };
 
   const onKeyDown = (e: KeyboardEvent) => {
     const code = e.code;
@@ -36,6 +54,24 @@ export function attachInputController(
     callbacks.onAnyGesture();
 
     if (e.repeat) return;
+
+    // Route title menu navigation exclusively without activating boost/brake
+    if (callbacks.isTitlePhase()) {
+      if (code === 'ArrowUp' || key === 'w') {
+        callbacks.onMenuMove(-1);
+      } else if (code === 'ArrowDown' || key === 's') {
+        callbacks.onMenuMove(1);
+      } else if (code === 'ArrowLeft' || key === 'a') {
+        callbacks.onMenuAdjust(-1);
+      } else if (code === 'ArrowRight' || key === 'd') {
+        callbacks.onMenuAdjust(1);
+      } else if (code === 'Enter' || code === 'Space') {
+        callbacks.onMenuConfirm();
+      } else if (code === 'Escape') {
+        callbacks.onMenuBack();
+      }
+      return;
+    }
 
     if (code === 'ArrowLeft' || key === 'a') {
       callbacks.onTurnLeft();
@@ -67,6 +103,25 @@ export function attachInputController(
     callbacks.onAnyGesture();
     if (activePointerId !== null) return;
 
+    const rect = target.getBoundingClientRect();
+    const localX = e.clientX - rect.left;
+    const localY = e.clientY - rect.top;
+
+    // Hit-test precedence 1: Pause button during gameplay
+    if (callbacks.isPlayingPhase() && callbacks.onPointerHitPause?.(localX, localY)) {
+      return;
+    }
+
+    // Hit-test precedence 2: Title menu pills/arrows before generic start
+    if (callbacks.isTitlePhase()) {
+      if (callbacks.onPointerHitTitle?.(localX, localY)) {
+        return;
+      }
+      // Tapping outside specific menu pills on title starts only when on main menu
+      callbacks.onStartOrRestart();
+      return;
+    }
+
     activePointerId = e.pointerId;
     pointerDown = true;
     startX = e.clientX;
@@ -74,13 +129,13 @@ export function attachInputController(
     swiped = false;
     boostFromPointer = false;
 
-    // Upper 25% center or bottom-right boost pad area activates boost while held
-    const rect = target.getBoundingClientRect();
-    const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
-    const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
-    if (relY > 0.78 && relX > 0.65) {
-      boostFromPointer = true;
-      callbacks.onBoostChange(true);
+    if (callbacks.isPlayingPhase()) {
+      const relX = localX / Math.max(1, rect.width);
+      const relY = localY / Math.max(1, rect.height);
+      if (relY > 0.78 && relX > 0.65) {
+        boostFromPointer = true;
+        callbacks.onBoostChange(true);
+      }
     }
   };
 
@@ -115,9 +170,8 @@ export function attachInputController(
     }
 
     if (pointerDown && !swiped) {
-      // Tap: start/restart if on overlay; otherwise tap left/right half to steer
       const handledStateTransition = callbacks.onStartOrRestart();
-      if (!handledStateTransition) {
+      if (!handledStateTransition && callbacks.isPlayingPhase()) {
         const rect = target.getBoundingClientRect();
         const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
         const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
@@ -136,12 +190,25 @@ export function attachInputController(
     swiped = false;
   };
 
+  const onBlur = () => {
+    releaseHeldInputs();
+  };
+
+  const onVisibilityChange = () => {
+    if (document.hidden) {
+      releaseHeldInputs();
+      callbacks.onVisibilityPause?.();
+    }
+  };
+
   const preventTouchDefault = (e: TouchEvent) => {
     e.preventDefault();
   };
 
   window.addEventListener('keydown', onKeyDown, { passive: false });
   window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', onBlur);
+  document.addEventListener('visibilitychange', onVisibilityChange);
   target.addEventListener('pointerdown', onPointerDown, { passive: false });
   window.addEventListener('pointermove', onPointerMove, { passive: false });
   window.addEventListener('pointerup', onPointerUpOrCancel, { passive: false });
@@ -152,6 +219,8 @@ export function attachInputController(
   return () => {
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
+    window.removeEventListener('blur', onBlur);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     target.removeEventListener('pointerdown', onPointerDown);
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerUpOrCancel);

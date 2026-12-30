@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { HEX_RADIUS, lerpAngle, hexToWorld } from '../game/hexMath';
-import type { ShatterEvent, SnakeEngine } from '../game/engine';
-import type { RoomTile, TrailSample } from '../types';
+import { HEX_RADIUS, hexKey, hexToWorld, lerpAngle } from '../game/hexMath';
+import type { ShatterEvent, ShockwaveColor, SnakeEngine } from '../game/engine';
+import type { PowerUpKind, RoomTheme, RoomTile, TrailSample } from '../types';
 
 interface ShatterParticle {
   mesh: THREE.Mesh;
@@ -15,14 +15,24 @@ interface ShatterParticle {
   maxLife: number;
 }
 
+interface ShockwaveRing {
+  line: THREE.LineLoop;
+  mat: THREE.LineBasicMaterial;
+  age: number;
+  duration: number;
+  active: boolean;
+}
+
 interface TileVisual {
   mesh: THREE.Mesh;
   mat: THREE.MeshLambertMaterial;
   obstacleMesh?: THREE.Mesh;
   crystalMesh?: THREE.Mesh;
   bridgeLine?: THREE.LineLoop;
+  wireframeLine: THREE.LineLoop;
   baseColor: number;
-  flashColor: number;
+  roomIndex: number;
+  kind: RoomTile['kind'];
 }
 
 interface SnakeSegmentVisual {
@@ -34,7 +44,17 @@ interface SnakeSegmentVisual {
 }
 
 const MAX_SNAKE_SEGMENTS = 48;
-const MAX_PARTICLES = 64;
+const MAX_PARTICLES = 72;
+const MAX_SHOCKWAVES = 8;
+const ACTIVE_OUTLINE_COUNT = 6;
+
+const THEME_PALETTES: Record<RoomTheme, { light: number; dark: number }> = {
+  inferno: { light: 0xd45208, dark: 0x8a2800 },
+  crimson: { light: 0xb81018, dark: 0x6a040c },
+  cyber_teal: { light: 0x1a96a8, dark: 0x0b4c5c },
+  violet_void: { light: 0x5c2898, dark: 0x2a0e54 },
+  dome_dusk: { light: 0x66488a, dark: 0x36264e }
+};
 
 export class SceneRenderer {
   public readonly renderer: THREE.WebGLRenderer | null = null;
@@ -44,14 +64,17 @@ export class SceneRenderer {
 
   private tileVisuals = new Map<string, TileVisual>();
   private letterMeshes = new Map<number, THREE.Group>();
+  private powerUpMeshes = new Map<string, THREE.Group>();
   private tileGroup = new THREE.Group();
   private snakeGroup = new THREE.Group();
   private effectsGroup = new THREE.Group();
 
   private headMesh!: THREE.Mesh;
+  private shieldAuraMesh!: THREE.LineLoop;
   private segmentPool: SnakeSegmentVisual[] = [];
   private activeOutlinePool: THREE.LineLoop[] = [];
   private voidRingPool: THREE.LineLoop[] = [];
+  private shockwavePool: ShockwaveRing[] = [];
   private transitionLinesGroup = new THREE.Group();
   private particles: ShatterParticle[] = [];
 
@@ -59,18 +82,38 @@ export class SceneRenderer {
   private obstacleGeo: THREE.BufferGeometry;
   private crystalGeo: THREE.BufferGeometry;
   private hexOutlineGeo: THREE.BufferGeometry;
+  private diamondWaveGeo: THREE.BufferGeometry;
 
-  // Hoisted shared materials & scratch colors (zero per-frame allocations)
+  // Hoisted shared geometries & materials (zero leaks, zero per-tile allocations)
+  private letterBoxGeo: THREE.BufferGeometry;
+  private letterMat: THREE.MeshLambertMaterial;
+  private bridgeLineMat: THREE.LineBasicMaterial;
   private obstacleMat: THREE.MeshLambertMaterial;
   private crystalMatBlue: THREE.MeshLambertMaterial;
   private crystalMatSilver: THREE.MeshLambertMaterial;
   private whiteLineMat: THREE.LineBasicMaterial;
-  private scratchBaseColor = new THREE.Color();
-  private scratchFlashColor = new THREE.Color();
-  private scratchEmissiveColor = new THREE.Color();
+
+  private wireMatWhite: THREE.LineBasicMaterial;
+  private wireMatBlue: THREE.LineBasicMaterial;
+  private wireMatGreen: THREE.LineBasicMaterial;
+  private wireMatYellow: THREE.LineBasicMaterial;
+  private wireMatPurple: THREE.LineBasicMaterial;
+
+  private powerUpCoreGeo: THREE.BufferGeometry;
+  private powerUpRingGeo: THREE.BufferGeometry;
+  private powerUpMatMagnet: THREE.MeshLambertMaterial;
+  private powerUpMatShield: THREE.MeshLambertMaterial;
+  private powerUpMatOverdrive: THREE.MeshLambertMaterial;
+  private powerUpWireMat: THREE.LineBasicMaterial;
+
+  private scratchColor = new THREE.Color();
+  private scratchLavender = new THREE.Color(0x9aa8ff);
+  private scratchRoyalBlue = new THREE.Color(0x2048ff);
+  private scratchWhite = new THREE.Color(0xffffff);
 
   private cameraYaw = 0;
   private animTime = 0;
+  private clearedRoomWireframeIndex = -1;
   private onContextLostCb?: () => void;
   private onContextRestoredCb?: () => void;
 
@@ -84,12 +127,12 @@ export class SceneRenderer {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x000000);
-    this.scene.fog = new THREE.Fog(0x000000, 12, 27);
+    this.scene.fog = new THREE.Fog(0x000000, 12, 28);
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
     const aspect = width / height;
-    this.camera = new THREE.PerspectiveCamera(aspect < 0.8 ? 57 : 52, aspect, 0.1, 60);
+    this.camera = new THREE.PerspectiveCamera(aspect < 0.8 ? 57 : 52, aspect, 0.1, 65);
 
     try {
       const renderer = new THREE.WebGLRenderer({
@@ -118,7 +161,7 @@ export class SceneRenderer {
     }
 
     // Calibrated Three.js r174 lighting for crisp retro flat-shaded palette
-    const ambient = new THREE.AmbientLight(0xffffff, 1.35);
+    const ambient = new THREE.AmbientLight(0xffffff, 1.38);
     this.scene.add(ambient);
 
     const dirLight = new THREE.DirectionalLight(0xffffff, 2.2);
@@ -145,17 +188,136 @@ export class SceneRenderer {
       flatShading: true
     });
     this.whiteLineMat = new THREE.LineBasicMaterial({ color: 0xffffff });
+    this.bridgeLineMat = new THREE.LineBasicMaterial({ color: 0x6088ff });
 
-    this.hexTileGeo = this.createFlatHexPrismGeometry(HEX_RADIUS * 0.9, 0.08, -0.08);
-    // Extrude purple blocks from y = -0.08 to y = 0.86 so they sit flush in black void
+    this.wireMatWhite = new THREE.LineBasicMaterial({ color: 0xd8e0ff });
+    this.wireMatBlue = new THREE.LineBasicMaterial({ color: 0x4878ff });
+    this.wireMatGreen = new THREE.LineBasicMaterial({ color: 0x40e848 });
+    this.wireMatYellow = new THREE.LineBasicMaterial({ color: 0xffe430 });
+    this.wireMatPurple = new THREE.LineBasicMaterial({ color: 0xd040e8 });
+
+    this.letterBoxGeo = new THREE.BoxGeometry(0.12, 0.12, 0.12 * 1.4);
+    this.letterMat = new THREE.MeshLambertMaterial({
+      color: 0x48d848,
+      emissive: 0x145014,
+      flatShading: true
+    });
+
+    this.powerUpCoreGeo = new THREE.OctahedronGeometry(0.28, 0);
+    this.powerUpRingGeo = new THREE.TorusGeometry(0.36, 0.045, 6, 12);
+    this.powerUpMatMagnet = new THREE.MeshLambertMaterial({
+      color: 0x40e8ff,
+      emissive: 0x0c4058,
+      flatShading: true
+    });
+    this.powerUpMatShield = new THREE.MeshLambertMaterial({
+      color: 0x48ff88,
+      emissive: 0x0c4824,
+      flatShading: true
+    });
+    this.powerUpMatOverdrive = new THREE.MeshLambertMaterial({
+      color: 0xffb820,
+      emissive: 0x583400,
+      flatShading: true
+    });
+    this.powerUpWireMat = new THREE.LineBasicMaterial({ color: 0xffffff });
+
+    this.hexTileGeo = this.createTwoRingHexTileGeometry(HEX_RADIUS * 0.94, 0.78, 0.09, -0.09);
     this.obstacleGeo = this.createFlatHexPrismGeometry(HEX_RADIUS * 0.9, 0.94, -0.08);
     this.crystalGeo = this.createCrystalFinGeometry();
     this.hexOutlineGeo = this.createFlatHexLoopGeometry(HEX_RADIUS * 0.95);
+    this.diamondWaveGeo = this.createDiamondLoopGeometry(1.0);
 
     this.buildSnakePool();
     this.buildActiveOutlinesAndRings();
+    this.buildShockwavePool();
     this.buildTransitionWireframes();
     this.buildParticlePool();
+  }
+
+  private createTwoRingHexTileGeometry(
+    outerRadius: number,
+    innerRatio: number,
+    height: number,
+    baseY: number
+  ): THREE.BufferGeometry {
+    const innerRadius = outerRadius * innerRatio;
+    const yTop = baseY + height;
+    const yBot = baseY;
+
+    const positions: number[] = [];
+    const colors: number[] = [];
+
+    const pushTri = (
+      ax: number, ay: number, az: number, crA: number, cgA: number, cbA: number,
+      bx: number, by: number, bz: number, crB: number, cgB: number, cbB: number,
+      cx: number, cy: number, cz: number, crC: number, cgC: number, cbC: number
+    ) => {
+      positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+      colors.push(crA, cgA, cbA, crB, cgB, cbB, crC, cgC, cbC);
+    };
+
+    const innerPts: Array<[number, number]> = [];
+    const outerPts: Array<[number, number]> = [];
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      innerPts.push([cos * innerRadius, sin * innerRadius]);
+      outerPts.push([cos * outerRadius, sin * outerRadius]);
+    }
+
+    const rimR = 0.07;
+    const rimG = 0.07;
+    const rimB = 0.09;
+    const sideR = 0.04;
+    const sideG = 0.04;
+    const sideB = 0.06;
+
+    for (let i = 0; i < 6; i++) {
+      const next = (i + 1) % 6;
+      const [ix0, iz0] = innerPts[i];
+      const [ix1, iz1] = innerPts[next];
+      const [ox0, oz0] = outerPts[i];
+      const [ox1, oz1] = outerPts[next];
+
+      // 1. Crisp bright inner hex pad (vertex color = 1,1,1 so mat.color shines cleanly; CCW winding for +Y normal)
+      pushTri(
+        0, yTop, 0, 1, 1, 1,
+        ix1, yTop, iz1, 1, 1, 1,
+        ix0, yTop, iz0, 1, 1, 1
+      );
+
+      // 2. Dark outer bevel border ring (vertex color = rimR, rimG, rimB)
+      pushTri(
+        ix0, yTop, iz0, rimR, rimG, rimB,
+        ix1, yTop, iz1, rimR, rimG, rimB,
+        ox1, yTop, oz1, rimR, rimG, rimB
+      );
+      pushTri(
+        ix0, yTop, iz0, rimR, rimG, rimB,
+        ox1, yTop, oz1, rimR, rimG, rimB,
+        ox0, yTop, oz0, rimR, rimG, rimB
+      );
+
+      // 3. Dark side skirts
+      pushTri(
+        ox0, yTop, oz0, sideR, sideG, sideB,
+        ox1, yTop, oz1, sideR, sideG, sideB,
+        ox1, yBot, oz1, sideR, sideG, sideB
+      );
+      pushTri(
+        ox0, yTop, oz0, sideR, sideG, sideB,
+        ox1, yBot, oz1, sideR, sideG, sideB,
+        ox0, yBot, oz0, sideR, sideG, sideB
+      );
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+    return geo;
   }
 
   private createFlatHexPrismGeometry(
@@ -163,7 +325,6 @@ export class SceneRenderer {
     height: number,
     baseY: number
   ): THREE.BufferGeometry {
-    // Flat-topped regular hexagon: vertices at 0, 60, 120, 180, 240, 300 deg
     const shape = new THREE.Shape();
     for (let i = 0; i < 6; i++) {
       const a = (i * Math.PI) / 3;
@@ -179,7 +340,6 @@ export class SceneRenderer {
       bevelEnabled: false,
       steps: 1
     });
-    // Rotate so extrusion lies along +Y [0..height] and flat face is in XZ plane
     geo.rotateX(-Math.PI / 2);
     geo.translate(0, baseY, 0);
     const nonIndexed = geo.toNonIndexed();
@@ -197,8 +357,17 @@ export class SceneRenderer {
     return new THREE.BufferGeometry().setFromPoints(pts);
   }
 
+  private createDiamondLoopGeometry(radius: number): THREE.BufferGeometry {
+    const pts: THREE.Vector3[] = [
+      new THREE.Vector3(0, 0, -radius),
+      new THREE.Vector3(radius, 0, 0),
+      new THREE.Vector3(0, 0, radius),
+      new THREE.Vector3(-radius, 0, 0)
+    ];
+    return new THREE.BufferGeometry().setFromPoints(pts);
+  }
+
   private createCrystalFinGeometry(): THREE.BufferGeometry {
-    // Swept-back triangular/wedge crystal blade matching ref_01 / ref_03 / ref_06
     const tip = [0, 0.62, 0.1];
     const fL = [-0.04, 0.02, -0.17];
     const fR = [0.04, 0.02, -0.17];
@@ -210,13 +379,9 @@ export class SceneRenderer {
       tris.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
     };
 
-    // Left blade face
     pushTri(tip, bL, fL);
-    // Right blade face
     pushTri(tip, fR, bR);
-    // Leading edge bevel
     pushTri(tip, fL, fR);
-    // Trailing edge bevel
     pushTri(tip, bR, bL);
 
     const geo = new THREE.BufferGeometry();
@@ -261,16 +426,38 @@ export class SceneRenderer {
     });
     this.headMesh = new THREE.Mesh(headGeo, headMat);
 
-    // Subtle white neck collar ring on the head
-    const collarGeo = new THREE.BufferGeometry().setFromPoints([
+    // White head rim + neck collar outline matching frame_03 / frame_07
+    const headOutlineGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0.16, -0.58),
+      new THREE.Vector3(-0.42, 0.12, 0.1),
       new THREE.Vector3(-0.26, 0.06, 0.34),
       new THREE.Vector3(0, 0.31, 0.34),
-      new THREE.Vector3(0.26, 0.06, 0.34)
+      new THREE.Vector3(0.26, 0.06, 0.34),
+      new THREE.Vector3(0.42, 0.12, 0.1),
+      new THREE.Vector3(0, 0.16, -0.58)
     ]);
-    this.headMesh.add(new THREE.Line(collarGeo, this.whiteLineMat));
+    this.headMesh.add(new THREE.Line(headOutlineGeo, this.whiteLineMat));
+
+    const headSpineGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0.16, -0.58),
+      new THREE.Vector3(0, 0.37, 0.04),
+      new THREE.Vector3(0, 0.31, 0.34)
+    ]);
+    this.headMesh.add(new THREE.Line(headSpineGeo, this.whiteLineMat));
+
+    const shieldMat = new THREE.LineBasicMaterial({
+      color: 0x55ff99,
+      transparent: true,
+      opacity: 0.9
+    });
+    this.shieldAuraMesh = new THREE.LineLoop(this.hexOutlineGeo, shieldMat);
+    this.shieldAuraMesh.position.y = 0.08;
+    this.shieldAuraMesh.scale.setScalar(0.68);
+    this.shieldAuraMesh.visible = false;
+    this.headMesh.add(this.shieldAuraMesh);
+
     this.snakeGroup.add(this.headMesh);
 
-    // Articulated beveled spine segments deformed dynamically between front/back trail cross-sections
     const segMat = new THREE.MeshLambertMaterial({
       color: 0xe00000,
       emissive: 0x420000,
@@ -279,7 +466,6 @@ export class SceneRenderer {
 
     for (let i = 0; i < MAX_SNAKE_SEGMENTS; i++) {
       const group = new THREE.Group();
-      // 6 triangles * 3 vertices * 3 floats = 54 floats
       const meshPos = new Float32Array(54);
       const meshGeo = new THREE.BufferGeometry();
       meshGeo.setAttribute('position', new THREE.BufferAttribute(meshPos, 3));
@@ -287,8 +473,8 @@ export class SceneRenderer {
       mesh.frustumCulled = false;
       group.add(mesh);
 
-      // 5 line segments * 2 vertices * 3 floats = 30 floats
-      const linePos = new Float32Array(30);
+      // 6 line segments (collar + 2 base rims + top spine) * 2 vertices * 3 floats = 36 floats
+      const linePos = new Float32Array(36);
       const lineGeo = new THREE.BufferGeometry();
       lineGeo.setAttribute('position', new THREE.BufferAttribute(linePos, 3));
       const lines = new THREE.LineSegments(lineGeo, this.whiteLineMat);
@@ -301,29 +487,39 @@ export class SceneRenderer {
     }
   }
 
+  private computeSegmentTaper(idx: number, totalLength: number): number {
+    if (idx >= totalLength) return 0;
+    const tailStart = Math.max(1, totalLength - 3);
+    if (idx <= tailStart) {
+      return 1.0 - (idx / Math.max(1, tailStart)) * 0.18;
+    }
+    const tailFrac = (idx - tailStart) / Math.max(1, totalLength - tailStart);
+    return 0.82 * Math.max(0, 1 - tailFrac);
+  }
+
   private updateSegmentRibbon(
     vis: SnakeSegmentVisual,
     segIdx: number,
+    totalLength: number,
     front: TrailSample,
     back: TrailSample
   ): void {
-    const taperF = Math.max(0.54, 1.0 - (segIdx / MAX_SNAKE_SEGMENTS) * 0.44);
-    const taperB = Math.max(0.52, 1.0 - ((segIdx + 1) / MAX_SNAKE_SEGMENTS) * 0.44);
+    const taperF = this.computeSegmentTaper(segIdx, totalLength);
+    const taperB = this.computeSegmentTaper(segIdx + 1, totalLength);
 
     const wF = 0.3 * taperF;
-    const topWF = 0.14 * taperF;
-    const hF = 0.24 * (0.75 + 0.25 * taperF);
+    const topWF = 0.12 * taperF;
+    const hF = 0.24 * taperF;
 
     const wB = 0.3 * taperB;
-    const topWB = 0.14 * taperB;
-    const hB = 0.24 * (0.75 + 0.25 * taperB);
+    const topWB = 0.12 * taperB;
+    const hB = 0.24 * taperB;
 
     const cosF = Math.cos(front.yaw);
     const sinF = Math.sin(front.yaw);
     const cosB = Math.cos(back.yaw);
     const sinB = Math.sin(back.yaw);
 
-    // World-space cross-section corners (local +X right maps to (cos(yaw), sin(yaw)) in XZ)
     const fBLx = front.x - wF * cosF;
     const fBLz = front.z - wF * sinF;
     const fBRx = front.x + wF * cosF;
@@ -342,9 +538,10 @@ export class SceneRenderer {
     const bTRx = back.x + topWB * cosB;
     const bTRz = back.z + topWB * sinB;
 
-    const yBase = 0.04;
-    const yTopF = yBase + hF;
-    const yTopB = yBase + hB;
+    const yBaseF = (front.y ?? 0) + 0.04;
+    const yBaseB = (back.y ?? front.y ?? 0) + 0.04;
+    const yTopF = yBaseF + hF;
+    const yTopB = yBaseB + hB;
 
     const mp = vis.meshPos;
     let o = 0;
@@ -362,16 +559,16 @@ export class SceneRenderer {
     setTri(fTLx, yTopF, fTLz, bTLx, yTopB, bTLz, bTRx, yTopB, bTRz);
     setTri(fTLx, yTopF, fTLz, bTRx, yTopB, bTRz, fTRx, yTopF, fTRz);
     // Left bevel
-    setTri(fBLx, yBase, fBLz, bBLx, yBase, bBLz, bTLx, yTopB, bTLz);
-    setTri(fBLx, yBase, fBLz, bTLx, yTopB, bTLz, fTLx, yTopF, fTLz);
+    setTri(fBLx, yBaseF, fBLz, bBLx, yBaseB, bBLz, bTLx, yTopB, bTLz);
+    setTri(fBLx, yBaseF, fBLz, bTLx, yTopB, bTLz, fTLx, yTopF, fTLz);
     // Right bevel
-    setTri(fTRx, yTopF, fTRz, bTRx, yTopB, bTRz, bBRx, yBase, bBRz);
-    setTri(fTRx, yTopF, fTRz, bBRx, yBase, bBRz, fBRx, yBase, fBRz);
+    setTri(fTRx, yTopF, fTRz, bTRx, yTopB, bTRz, bBRx, yBaseB, bBRz);
+    setTri(fTRx, yTopF, fTRz, bBRx, yBaseB, bBRz, fBRx, yBaseF, fBRz);
 
     (vis.meshGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     vis.meshGeo.computeVertexNormals();
 
-    // White collar seam + longitudinal side rim lines
+    // Crisp white collar seam, side base rims, and top center spine
     const lp = vis.linePos;
     const lineY = 0.012;
     let lo = 0;
@@ -383,22 +580,24 @@ export class SceneRenderer {
       lp[lo++] = bx; lp[lo++] = by; lp[lo++] = bz;
     };
 
-    setSeg(fBLx, yBase + lineY, fBLz, fTLx, yTopF + lineY, fTLz);
+    setSeg(fBLx, yBaseF + lineY, fBLz, fTLx, yTopF + lineY, fTLz);
     setSeg(fTLx, yTopF + lineY, fTLz, fTRx, yTopF + lineY, fTRz);
-    setSeg(fTRx, yTopF + lineY, fTRz, fBRx, yBase + lineY, fBRz);
-    setSeg(fBLx, yBase + lineY, fBLz, bBLx, yBase + lineY, bBLz);
-    setSeg(fBRx, yBase + lineY, fBRz, bBRx, yBase + lineY, bBRz);
+    setSeg(fTRx, yTopF + lineY, fTRz, fBRx, yBaseF + lineY, fBRz);
+    setSeg(fBLx, yBaseF + lineY, fBLz, bBLx, yBaseB + lineY, bBLz);
+    setSeg(fBRx, yBaseF + lineY, fBRz, bBRx, yBaseB + lineY, bBRz);
+    setSeg(front.x, yTopF + lineY, front.z, back.x, yTopB + lineY, back.z);
 
     (vis.lineGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
   }
 
   private buildActiveOutlinesAndRings(): void {
-    for (let i = 0; i < 3; i++) {
+    const colors = [0xffffff, 0xe8ecff, 0xc8d4ff, 0xa8b8e0, 0x8898c0, 0x6878a0];
+    for (let i = 0; i < ACTIVE_OUTLINE_COUNT; i++) {
       const mat = new THREE.LineBasicMaterial({
-        color: i === 0 ? 0xffffff : 0xc0c0c0
+        color: colors[i] ?? 0x8898c0
       });
       const loop = new THREE.LineLoop(this.hexOutlineGeo, mat);
-      loop.position.y = 0.025;
+      loop.position.y = 0.03;
       loop.visible = false;
       this.activeOutlinePool.push(loop);
       this.effectsGroup.add(loop);
@@ -418,11 +617,31 @@ export class SceneRenderer {
     }
   }
 
+  private buildShockwavePool(): void {
+    for (let i = 0; i < MAX_SHOCKWAVES; i++) {
+      const mat = new THREE.LineBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.9
+      });
+      const line = new THREE.LineLoop(this.diamondWaveGeo, mat);
+      line.visible = false;
+      this.effectsGroup.add(line);
+      this.shockwavePool.push({
+        line,
+        mat,
+        age: 0,
+        duration: 0.55,
+        active: false
+      });
+    }
+  }
+
   private buildTransitionWireframes(): void {
     const lineMat = new THREE.LineBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.85
+      opacity: 0.72
     });
     const pts: THREE.Vector3[] = [];
     for (let i = -3; i <= 3; i++) {
@@ -466,6 +685,27 @@ export class SceneRenderer {
     }
   }
 
+  public spawnShockwave(x: number, y: number, z: number, color: ShockwaveColor = 'white'): void {
+    const slot = this.shockwavePool.find((s) => !s.active) ?? this.shockwavePool[0];
+    slot.active = true;
+    slot.age = 0;
+    slot.duration = 0.55;
+    const hex =
+      color === 'blue'
+        ? 0x6090ff
+        : color === 'yellow'
+        ? 0xffe840
+        : color === 'green'
+        ? 0x58ff70
+        : 0xffffff;
+    slot.mat.color.setHex(hex);
+    slot.mat.opacity = 0.95;
+    slot.line.position.set(x, y + 0.04, z);
+    slot.line.scale.set(0.65, 1, 0.65);
+    slot.line.rotation.y = this.animTime * 0.5;
+    slot.line.visible = true;
+  }
+
   public spawnShatter(ev: ShatterEvent): void {
     const palette =
       ev.color === 'crash'
@@ -480,17 +720,17 @@ export class SceneRenderer {
     for (const p of this.particles) {
       if (p.life > 0) continue;
       const angle = (spawned / Math.max(1, ev.count)) * Math.PI * 2 + Math.random() * 0.6;
-      const speed = 2.0 + Math.random() * 4.2;
+      const speed = 2.2 + Math.random() * 4.5;
       p.mesh.position.set(ev.x, ev.y, ev.z);
       p.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-      p.mesh.scale.setScalar(0.8 + Math.random() * 0.8);
+      p.mesh.scale.setScalar(0.85 + Math.random() * 0.85);
       p.mat.color.setHex(palette[spawned % palette.length]);
       p.vx = Math.cos(angle) * speed;
-      p.vy = 2.4 + Math.random() * 3.8;
+      p.vy = 2.5 + Math.random() * 3.8;
       p.vz = Math.sin(angle) * speed;
-      p.rx = (Math.random() - 0.5) * 14;
-      p.ry = (Math.random() - 0.5) * 14;
-      p.maxLife = 0.45 + Math.random() * 0.35;
+      p.rx = (Math.random() - 0.5) * 16;
+      p.ry = (Math.random() - 0.5) * 16;
+      p.maxLife = 0.45 + Math.random() * 0.38;
       p.life = p.maxLife;
       p.mesh.visible = true;
       spawned++;
@@ -499,33 +739,56 @@ export class SceneRenderer {
   }
 
   public resetTransientVisuals(): void {
+    this.clearedRoomWireframeIndex = -1;
     for (const p of this.particles) {
       p.life = 0;
       p.mesh.visible = false;
     }
+    for (const sw of this.shockwavePool) {
+      sw.active = false;
+      sw.line.visible = false;
+    }
+    for (const vis of this.tileVisuals.values()) {
+      vis.wireframeLine.visible = false;
+    }
     this.transitionLinesGroup.visible = false;
   }
 
-  private getTileColors(tile: RoomTile): { base: number; flash: number } {
-    if (tile.kind === 'path_blue') return { base: 0x0022c8, flash: 0xffffff };
-    if (tile.kind === 'path_green') return { base: 0x188818, flash: 0xffffff };
-    if (tile.kind === 'path_yellow') return { base: 0xc4c400, flash: 0xffffff };
-    if (tile.kind === 'letter_pad') return { base: 0x1b961b, flash: 0xffffff };
-    if (tile.kind === 'bridge') return { base: 0x2048e8, flash: 0xffffff };
-    return tile.baseTheme === 'orange'
-      ? { base: 0xc84c00, flash: 0xffffff }
-      : { base: 0xaa0000, flash: 0xffffff };
+  private shadeHex(hex: number, factor: number): number {
+    const r = Math.min(255, Math.round(((hex >> 16) & 0xff) * factor));
+    const g = Math.min(255, Math.round(((hex >> 8) & 0xff) * factor));
+    const b = Math.min(255, Math.round((hex & 0xff) * factor));
+    return (r << 16) | (g << 8) | b;
+  }
+
+  private getTileBaseColor(tile: RoomTile): number {
+    const isLight = ((tile.q + tile.r) & 1) === 0;
+    const parityFactor = isLight ? 1.0 : 0.72;
+
+    if (tile.kind === 'path_blue') return isLight ? 0x002ce0 : 0x001cb0;
+    if (tile.kind === 'path_green') return isLight ? 0x20a424 : 0x147818;
+    if (tile.kind === 'path_yellow') return isLight ? 0xd8cc00 : 0xa89c00;
+    if (tile.kind === 'letter_pad') return isLight ? 0x20b028 : 0x14821c;
+    if (tile.kind === 'bridge') return 0x2048e8;
+
+    if (tile.colorOverride !== undefined) {
+      return this.shadeHex(tile.colorOverride, parityFactor);
+    }
+
+    const pal = THEME_PALETTES[tile.baseTheme] ?? THEME_PALETTES.inferno;
+    return isLight ? pal.light : pal.dark;
+  }
+
+  private getWireframeMaterial(tile: RoomTile): THREE.LineBasicMaterial {
+    if (tile.hasObstacle) return this.wireMatPurple;
+    if (tile.kind === 'path_blue' || tile.kind === 'bridge') return this.wireMatBlue;
+    if (tile.kind === 'path_green' || tile.kind === 'letter_pad') return this.wireMatGreen;
+    if (tile.kind === 'path_yellow') return this.wireMatYellow;
+    return this.wireMatWhite;
   }
 
   private build3DLetterMesh(letter: string): THREE.Group {
     const group = new THREE.Group();
-    const mat = new THREE.MeshLambertMaterial({
-      color: 0x48d848,
-      emissive: 0x145014,
-      flatShading: true
-    });
-
-    // 5x7 voxel glyph patterns for S, N, A, K, E
     const patterns: Record<string, string[]> = {
       S: ['01110', '10001', '10000', '01110', '00001', '10001', '01110'],
       N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
@@ -535,12 +798,11 @@ export class SceneRenderer {
     };
     const grid = patterns[letter] ?? patterns.A;
     const cell = 0.12;
-    const boxGeo = new THREE.BoxGeometry(cell, cell, cell * 1.4);
 
     for (let row = 0; row < grid.length; row++) {
       for (let col = 0; col < grid[row].length; col++) {
         if (grid[row][col] === '1') {
-          const voxel = new THREE.Mesh(boxGeo, mat);
+          const voxel = new THREE.Mesh(this.letterBoxGeo, this.letterMat);
           voxel.position.set((col - 2) * cell, (3.5 - row) * cell, 0);
           group.add(voxel);
         }
@@ -549,8 +811,53 @@ export class SceneRenderer {
     return group;
   }
 
+  private buildPowerUpMesh(kind: PowerUpKind): THREE.Group {
+    const group = new THREE.Group();
+    const coreMat =
+      kind === 'magnet'
+        ? this.powerUpMatMagnet
+        : kind === 'shield'
+        ? this.powerUpMatShield
+        : this.powerUpMatOverdrive;
+
+    const core = new THREE.Mesh(this.powerUpCoreGeo, coreMat);
+    const ring = new THREE.Mesh(this.powerUpRingGeo, coreMat);
+    ring.rotation.x = Math.PI / 3;
+
+    const cage = new THREE.LineLoop(this.diamondWaveGeo, this.powerUpWireMat);
+    cage.scale.setScalar(0.45);
+    cage.rotation.x = Math.PI / 4;
+
+    group.add(core);
+    group.add(ring);
+    group.add(cage);
+    return group;
+  }
+
+  private applyTileFlashColor(vis: TileVisual, flashTimer: number): void {
+    // White -> ice lavender -> royal blue -> baseColor via vis.mat.color only; emissive stays 0x000000
+    vis.mat.emissive.setHex(0x000000);
+    if (flashTimer <= 0) {
+      vis.mat.color.setHex(vis.baseColor);
+      return;
+    }
+
+    const f = Math.min(1, flashTimer);
+    if (f >= 0.65) {
+      const t = (f - 0.65) / 0.35;
+      this.scratchColor.copy(this.scratchLavender).lerp(this.scratchWhite, t);
+    } else if (f >= 0.28) {
+      const t = (f - 0.28) / 0.37;
+      this.scratchColor.copy(this.scratchRoyalBlue).lerp(this.scratchLavender, t);
+    } else {
+      const t = f / 0.28;
+      this.scratchColor.setHex(vis.baseColor).lerp(this.scratchRoyalBlue, t);
+    }
+    vis.mat.color.copy(this.scratchColor);
+  }
+
   private syncTilesWithEngine(engine: SnakeEngine): void {
-    // Reconcile stale tiles (e.g. after restart from higher room)
+    // Reconcile stale tiles on restart / room switch
     if (this.tileVisuals.size > engine.tiles.size) {
       for (const [k, vis] of this.tileVisuals.entries()) {
         if (!engine.tiles.has(k)) {
@@ -559,44 +866,65 @@ export class SceneRenderer {
           if (vis.obstacleMesh) this.tileGroup.remove(vis.obstacleMesh);
           if (vis.crystalMesh) this.tileGroup.remove(vis.crystalMesh);
           if (vis.bridgeLine) this.tileGroup.remove(vis.bridgeLine);
+          this.tileGroup.remove(vis.wireframeLine);
           this.tileVisuals.delete(k);
         }
       }
     }
 
-    // Reconcile stale 3D letters from higher rooms after restart
-    if (this.letterMeshes.size > engine.letterPickups.size) {
-      for (const [idx, group] of this.letterMeshes.entries()) {
-        if (!engine.letterPickups.has(idx)) {
-          this.tileGroup.remove(group);
-          this.letterMeshes.delete(idx);
-        }
+    // Also reconcile if tile keys differ (e.g. starting from Room 2 -> restarting to Room 0)
+    for (const [k, vis] of this.tileVisuals.entries()) {
+      if (!engine.tiles.has(k)) {
+        this.tileGroup.remove(vis.mesh);
+        vis.mat.dispose();
+        if (vis.obstacleMesh) this.tileGroup.remove(vis.obstacleMesh);
+        if (vis.crystalMesh) this.tileGroup.remove(vis.crystalMesh);
+        if (vis.bridgeLine) this.tileGroup.remove(vis.bridgeLine);
+        this.tileGroup.remove(vis.wireframeLine);
+        this.tileVisuals.delete(k);
       }
     }
+
+    // Reconcile stale 3D letters
+    for (const [idx, group] of this.letterMeshes.entries()) {
+      if (!engine.letterPickups.has(idx)) {
+        this.tileGroup.remove(group);
+        this.letterMeshes.delete(idx);
+      }
+    }
+
+    // Reconcile stale PowerUps
+    for (const [id, group] of this.powerUpMeshes.entries()) {
+      if (!engine.powerUps.has(id)) {
+        this.tileGroup.remove(group);
+        this.powerUpMeshes.delete(id);
+      }
+    }
+
+    this.clearedRoomWireframeIndex =
+      engine.roomTransitionTimer > 0 && engine.currentRoomIndex > 0
+        ? engine.currentRoomIndex - 1
+        : -1;
 
     for (const tile of engine.tiles.values()) {
       let vis = this.tileVisuals.get(tile.key);
       const pos = hexToWorld(tile.q, tile.r);
 
       if (!vis) {
-        const colors = this.getTileColors(tile);
+        const baseColor = this.getTileBaseColor(tile);
         const mat = new THREE.MeshLambertMaterial({
-          color: colors.base,
+          color: baseColor,
+          vertexColors: true,
           flatShading: true
         });
         const mesh = new THREE.Mesh(this.hexTileGeo, mat);
-        mesh.position.set(pos.x, 0, pos.z);
-        if (tile.hasObstacle) {
-          // Hide floor hex beneath purple blocks so no orange sliver peeks at the base
-          mesh.visible = false;
-        }
+        mesh.position.set(pos.x, tile.elevation, pos.z);
 
         let bridgeLine: THREE.LineLoop | undefined;
         if (tile.kind === 'bridge') {
           mesh.visible = false;
-          const bMat = new THREE.LineBasicMaterial({ color: 0x6088ff });
-          bridgeLine = new THREE.LineLoop(this.hexOutlineGeo, bMat);
-          bridgeLine.position.set(pos.x, 0.01, pos.z);
+          bridgeLine = new THREE.LineLoop(this.hexOutlineGeo, this.bridgeLineMat);
+          bridgeLine.position.set(pos.x, tile.elevation + 0.01, pos.z);
           bridgeLine.visible = tile.tileUnlocked;
           this.tileGroup.add(bridgeLine);
         }
@@ -605,20 +933,28 @@ export class SceneRenderer {
         let obstacleMesh: THREE.Mesh | undefined;
         if (tile.hasObstacle) {
           obstacleMesh = new THREE.Mesh(this.obstacleGeo, this.obstacleMat);
-          obstacleMesh.position.set(pos.x, 0, pos.z);
+          obstacleMesh.position.set(pos.x, tile.elevation, pos.z);
           this.tileGroup.add(obstacleMesh);
         }
 
         let crystalMesh: THREE.Mesh | undefined;
         if (tile.crystalActive) {
-          const useSilver = (Math.abs(tile.q + tile.r) % 2) === 1;
+          const useSilver = (Math.abs(tile.q + tile.r) & 1) === 1;
           crystalMesh = new THREE.Mesh(
             this.crystalGeo,
             useSilver ? this.crystalMatSilver : this.crystalMatBlue
           );
-          crystalMesh.position.set(pos.x, 0.04, pos.z);
+          crystalMesh.position.set(pos.x, tile.elevation + 0.04, pos.z);
           this.tileGroup.add(crystalMesh);
         }
+
+        const wireframeLine = new THREE.LineLoop(
+          this.hexOutlineGeo,
+          this.getWireframeMaterial(tile)
+        );
+        wireframeLine.position.set(pos.x, tile.elevation + 0.02, pos.z);
+        wireframeLine.visible = false;
+        this.tileGroup.add(wireframeLine);
 
         vis = {
           mesh,
@@ -626,54 +962,90 @@ export class SceneRenderer {
           obstacleMesh,
           crystalMesh,
           bridgeLine,
-          baseColor: colors.base,
-          flashColor: colors.flash
+          wireframeLine,
+          baseColor,
+          roomIndex: tile.roomIndex,
+          kind: tile.kind
         };
         this.tileVisuals.set(tile.key, vis);
       }
 
-      // Update dynamic flash / crystal / bridge visibility
-      if (tile.kind === 'bridge') {
-        if (vis.bridgeLine) {
-          vis.bridgeLine.visible = tile.tileUnlocked;
-        }
-      } else if (!tile.hasObstacle) {
-        this.scratchBaseColor.setHex(vis.baseColor);
-        if (tile.flashTimer > 0) {
-          const f = Math.min(1, tile.flashTimer);
-          this.scratchFlashColor.setHex(vis.flashColor);
-          this.scratchBaseColor.lerp(this.scratchFlashColor, f);
-          this.scratchEmissiveColor.setHex(0xffffff).multiplyScalar(f * 0.85);
-          vis.mat.emissive.copy(this.scratchEmissiveColor);
-        } else {
-          vis.mat.emissive.setHex(0x000000);
-        }
-        vis.mat.color.copy(this.scratchBaseColor);
-      }
+      const inWireframeTransition = tile.roomIndex === this.clearedRoomWireframeIndex;
 
-      if (vis.crystalMesh) {
-        vis.crystalMesh.visible = tile.crystalActive;
-        if (tile.crystalActive) {
-          vis.crystalMesh.rotation.y = this.animTime * 2.2 + tile.r * 0.4;
-          vis.crystalMesh.position.y = 0.05 + Math.sin(this.animTime * 4 + tile.q) * 0.03;
+      if (inWireframeTransition) {
+        vis.mesh.visible = false;
+        if (vis.obstacleMesh) vis.obstacleMesh.visible = false;
+        if (vis.crystalMesh) vis.crystalMesh.visible = false;
+        if (vis.bridgeLine) vis.bridgeLine.visible = false;
+        vis.wireframeLine.visible = tile.kind !== 'bridge' || tile.tileUnlocked;
+        vis.wireframeLine.position.set(pos.x, tile.elevation + 0.02, pos.z);
+      } else {
+        vis.wireframeLine.visible = false;
+        if (tile.kind === 'bridge') {
+          vis.mesh.visible = false;
+          if (vis.bridgeLine) {
+            vis.bridgeLine.visible = tile.tileUnlocked;
+            vis.bridgeLine.position.set(pos.x, tile.elevation + 0.01, pos.z);
+          }
+        } else {
+          vis.mesh.visible = !tile.hasObstacle;
+          if (vis.obstacleMesh) {
+            vis.obstacleMesh.visible = tile.hasObstacle;
+            vis.obstacleMesh.position.set(pos.x, tile.elevation, pos.z);
+          }
+          if (!tile.hasObstacle) {
+            this.applyTileFlashColor(vis, tile.flashTimer);
+          }
+        }
+
+        if (vis.crystalMesh) {
+          vis.crystalMesh.visible = tile.crystalActive;
+          if (tile.crystalActive) {
+            vis.crystalMesh.rotation.y = this.animTime * 2.2 + tile.r * 0.4;
+            vis.crystalMesh.position.y =
+              tile.elevation + 0.05 + Math.sin(this.animTime * 4 + tile.q) * 0.03;
+          }
         }
       }
     }
 
-    // Sync rotating 3D Letter Pickups
+    // Sync rotating 3D Letter Pickups with elevation
     for (const [roomIdx, pickup] of engine.letterPickups.entries()) {
       let group = this.letterMeshes.get(roomIdx);
+      const tile = engine.tiles.get(hexKey(pickup.q, pickup.r));
+      const elev = tile?.elevation ?? 0;
       if (!group) {
         group = this.build3DLetterMesh(pickup.letter);
         const pos = hexToWorld(pickup.q, pickup.r);
-        group.position.set(pos.x, 0.56, pos.z);
+        group.position.set(pos.x, elev + 0.56, pos.z);
         this.tileGroup.add(group);
         this.letterMeshes.set(roomIdx, group);
       }
-      group.visible = !pickup.collected;
-      if (!pickup.collected) {
+      const inWire = pickup.roomIndex === this.clearedRoomWireframeIndex;
+      group.visible = !pickup.collected && !inWire;
+      if (group.visible) {
         group.rotation.y = this.animTime * 2.4;
-        group.position.y = 0.58 + Math.sin(this.animTime * 3.5) * 0.06;
+        group.position.y = elev + 0.58 + Math.sin(this.animTime * 3.5) * 0.06;
+      }
+    }
+
+    // Sync rotating 3D Power-Up Pickups with elevation
+    for (const pu of engine.powerUps.values()) {
+      let group = this.powerUpMeshes.get(pu.id);
+      const tile = engine.tiles.get(hexKey(pu.q, pu.r));
+      const elev = tile?.elevation ?? 0;
+      if (!group) {
+        group = this.buildPowerUpMesh(pu.kind);
+        const pos = hexToWorld(pu.q, pu.r);
+        group.position.set(pos.x, elev + 0.46, pos.z);
+        this.tileGroup.add(group);
+        this.powerUpMeshes.set(pu.id, group);
+      }
+      const inWire = pu.roomIndex === this.clearedRoomWireframeIndex;
+      group.visible = !pu.collected && !inWire;
+      if (group.visible) {
+        group.rotation.y = this.animTime * 2.8;
+        group.position.y = elev + 0.46 + Math.sin(this.animTime * 4.2 + pu.q) * 0.06;
       }
     }
   }
@@ -696,22 +1068,36 @@ export class SceneRenderer {
 
     this.syncTilesWithEngine(engine);
 
-    // Position snake head & seamless articulated ribbon segments
-    this.headMesh.position.set(engine.headWorld.x, 0.02, engine.headWorld.z);
+    // Position snake head & seamless articulated ribbon segments draped over elevation
+    this.headMesh.position.set(
+      engine.headWorld.x,
+      engine.headElevation + 0.02,
+      engine.headWorld.z
+    );
     this.headMesh.rotation.y = -engine.headWorld.yaw;
+    this.shieldAuraMesh.visible = engine.shieldActive;
+    if (engine.shieldActive) {
+      this.shieldAuraMesh.rotation.y = this.animTime * 3.0;
+    }
 
     const crossSections = engine.sampleRibbonCrossSections();
     for (let i = 0; i < this.segmentPool.length; i++) {
       const seg = this.segmentPool[i];
       if (i + 1 < crossSections.length) {
         seg.group.visible = true;
-        this.updateSegmentRibbon(seg, i, crossSections[i], crossSections[i + 1]);
+        this.updateSegmentRibbon(
+          seg,
+          i,
+          engine.snakeLength,
+          crossSections[i],
+          crossSections[i + 1]
+        );
       } else {
         seg.group.visible = false;
       }
     }
 
-    // Active tile white wireframe outlines beneath snake
+    // Active tile white wireframe outlines beneath snake (6-tile pool synced with elevation)
     for (let i = 0; i < this.activeOutlinePool.length; i++) {
       const loop = this.activeOutlinePool[i];
       const key = engine.activeTileKeys[i];
@@ -719,7 +1105,7 @@ export class SceneRenderer {
         const tile = engine.tiles.get(key);
         if (tile) {
           const p = hexToWorld(tile.q, tile.r);
-          loop.position.set(p.x, 0.03, p.z);
+          loop.position.set(p.x, tile.elevation + 0.03, p.z);
           loop.visible = true;
           continue;
         }
@@ -734,7 +1120,11 @@ export class SceneRenderer {
         ring.visible = true;
         const phase = (this.animTime * 1.4 + i * 0.25) % 1;
         const scale = 0.55 + phase * 1.05;
-        ring.position.set(engine.headWorld.x, 0.015, engine.headWorld.z);
+        ring.position.set(
+          engine.headWorld.x,
+          engine.headElevation + 0.015,
+          engine.headWorld.z
+        );
         ring.scale.set(scale, 1, scale);
         (ring.material as THREE.LineBasicMaterial).opacity = 1 - phase * 0.75;
       } else {
@@ -742,13 +1132,28 @@ export class SceneRenderer {
       }
     }
 
-    // Room transition wireframe lines
+    // Pooled expanding 3D wireframe diamond shockwaves
+    for (const sw of this.shockwavePool) {
+      if (!sw.active) continue;
+      sw.age += dt;
+      if (sw.age >= sw.duration) {
+        sw.active = false;
+        sw.line.visible = false;
+        continue;
+      }
+      const p = sw.age / sw.duration;
+      const scale = 0.65 + p * 4.4;
+      sw.line.scale.set(scale, 1, scale);
+      sw.mat.opacity = Math.max(0, 1 - p);
+    }
+
+    // Room transition warp streak lines
     if (engine.roomTransitionTimer > 0) {
       this.transitionLinesGroup.visible = true;
       const t = 1 - engine.roomTransitionTimer / 1.4;
       this.transitionLinesGroup.position.set(
         engine.headWorld.x,
-        0.4,
+        engine.headElevation + 0.4,
         engine.headWorld.z - 2
       );
       this.transitionLinesGroup.rotation.y = -this.cameraYaw;
@@ -774,7 +1179,7 @@ export class SceneRenderer {
       p.mesh.scale.setScalar(Math.max(0.1, p.life / p.maxLife));
     }
 
-    // Trailing chase camera matching ref_01..ref_11
+    // Trailing chase camera smoothly tracking terrain elevation
     this.cameraYaw = lerpAngle(
       this.cameraYaw,
       engine.headWorld.yaw,
@@ -795,12 +1200,12 @@ export class SceneRenderer {
 
     this.camera.position.set(
       engine.headWorld.x - fwdX * backDist + shakeX,
-      camHeight + shakeY,
+      engine.headElevation + camHeight + shakeY,
       engine.headWorld.z - fwdZ * backDist
     );
     this.camera.lookAt(
       engine.headWorld.x + fwdX * 2.35,
-      0.18,
+      engine.headElevation + 0.18,
       engine.headWorld.z + fwdZ * 2.35
     );
 

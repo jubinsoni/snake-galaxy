@@ -1,15 +1,26 @@
-import type { HudSnapshot } from '../types';
+import type { HudSnapshot, PowerUpKind } from '../types';
 
-/**
- * Custom hollow-outlined retro geometric stroke glyph definitions (5x7 coordinate space).
- * Each glyph is an array of closed or open polylines in [0..5] x [0..7] so we render authentic
- * hollow pixel-vector HUD typography matching the N-Gage Snakes reference screenshots
- * without any external font dependencies.
- */
 type Polyline = ReadonlyArray<readonly [number, number]>;
 interface HollowGlyph {
   loops: Polyline[];
   open?: Polyline[];
+}
+
+export type TitleHitAction =
+  | 'start'
+  | 'room_prev'
+  | 'room_next'
+  | 'room_select'
+  | 'high_scores'
+  | 'instructions'
+  | 'back';
+
+interface HitBox<T> {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  action: T;
 }
 
 const GLYPHS: Record<string, HollowGlyph> = {
@@ -482,6 +493,22 @@ const GLYPHS: Record<string, HollowGlyph> = {
       ]
     ]
   },
+  J: {
+    loops: [
+      [
+        [2.8, 0],
+        [4.4, 0],
+        [4.4, 6.4],
+        [3.8, 7],
+        [0.6, 7],
+        [0, 6.4],
+        [0, 4.6],
+        [1.5, 4.6],
+        [1.5, 5.6],
+        [2.8, 5.6]
+      ]
+    ]
+  },
   L: {
     loops: [
       [
@@ -549,6 +576,29 @@ const GLYPHS: Record<string, HollowGlyph> = {
         [3.5, 1.3],
         [3.5, 2.9],
         [1.5, 2.9]
+      ]
+    ]
+  },
+  Q: {
+    loops: [
+      [
+        [0.4, 0],
+        [4.6, 0],
+        [5, 0.4],
+        [5, 6],
+        [4.2, 6.6],
+        [5, 7],
+        [3.4, 7],
+        [2.8, 6.6],
+        [0.4, 6.6],
+        [0, 6.2],
+        [0, 0.4]
+      ],
+      [
+        [1.4, 1.3],
+        [3.6, 1.3],
+        [3.6, 5.2],
+        [1.4, 5.2]
       ]
     ]
   },
@@ -651,6 +701,22 @@ const GLYPHS: Record<string, HollowGlyph> = {
       ]
     ]
   },
+  Z: {
+    loops: [
+      [
+        [0, 0],
+        [5, 0],
+        [5, 1.4],
+        [1.8, 5.6],
+        [5, 5.6],
+        [5, 7],
+        [0, 7],
+        [0, 5.6],
+        [3.2, 1.4],
+        [0, 1.4]
+      ]
+    ]
+  },
   '/': {
     loops: [
       [
@@ -660,12 +726,98 @@ const GLYPHS: Record<string, HollowGlyph> = {
         [0.2, 7]
       ]
     ]
+  },
+  '+': {
+    loops: [
+      [
+        [1.8, 1],
+        [3.2, 1],
+        [3.2, 2.8],
+        [4.8, 2.8],
+        [4.8, 4.2],
+        [3.2, 4.2],
+        [3.2, 6],
+        [1.8, 6],
+        [1.8, 4.2],
+        [0.2, 4.2],
+        [0.2, 2.8],
+        [1.8, 2.8]
+      ]
+    ]
+  },
+  '-': {
+    loops: [
+      [
+        [0.4, 2.8],
+        [4.6, 2.8],
+        [4.6, 4.2],
+        [0.4, 4.2]
+      ]
+    ]
+  },
+  ':': {
+    loops: [
+      [
+        [1.7, 1.3],
+        [3.3, 1.3],
+        [3.3, 2.7],
+        [1.7, 2.7]
+      ],
+      [
+        [1.7, 4.5],
+        [3.3, 4.5],
+        [3.3, 5.9],
+        [1.7, 5.9]
+      ]
+    ]
+  },
+  '!': {
+    loops: [
+      [
+        [1.8, 0],
+        [3.2, 0],
+        [3.0, 4.6],
+        [2.0, 4.6]
+      ],
+      [
+        [1.7, 5.5],
+        [3.3, 5.5],
+        [3.3, 7],
+        [1.7, 7]
+      ]
+    ]
+  },
+  '<': {
+    loops: [
+      [
+        [4.0, 0.8],
+        [4.0, 2.2],
+        [2.0, 3.5],
+        [4.0, 4.8],
+        [4.0, 6.2],
+        [0.6, 3.5]
+      ]
+    ]
+  },
+  '>': {
+    loops: [
+      [
+        [1.0, 0.8],
+        [4.4, 3.5],
+        [1.0, 6.2],
+        [1.0, 4.8],
+        [3.0, 3.5],
+        [1.0, 2.2]
+      ]
+    ]
   }
 };
 
 export class HudRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  private titleHitboxes: HitBox<TitleHitAction>[] = [];
+  private pauseHitbox: { x: number; y: number; w: number; h: number } | null = null;
 
   constructor(container: HTMLElement) {
     this.canvas = document.createElement('canvas');
@@ -686,6 +838,21 @@ export class HudRenderer {
     this.canvas.width = Math.round(w * dpr);
     this.canvas.height = Math.round(h * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  public hitTestTitleAction(x: number, y: number): TitleHitAction | null {
+    for (const box of this.titleHitboxes) {
+      if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) {
+        return box.action;
+      }
+    }
+    return null;
+  }
+
+  public hitTestPauseButton(x: number, y: number): boolean {
+    if (!this.pauseHitbox) return false;
+    const b = this.pauseHitbox;
+    return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
   }
 
   private drawHollowText(
@@ -736,7 +903,6 @@ export class HudRenderer {
         }
         ctx.stroke();
       } else {
-        // Fallback crisp hollow geometric stroke via monospace system font
         ctx.font = `bold ${Math.round(charH)}px monospace`;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
@@ -750,16 +916,22 @@ export class HudRenderer {
   public render(snap: HudSnapshot, width: number, height: number): void {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, width, height);
+    this.titleHitboxes = [];
+    this.pauseHitbox = null;
 
     const minDim = Math.min(width, height);
     const padX = Math.max(12, Math.round(width * 0.032));
     const topY = Math.max(14, Math.round(height * 0.032));
 
-    // Scale typography responsively for 9:16 portrait and 16:9 landscape
     const scoreH = Math.max(22, Math.min(40, Math.round(minDim * 0.068)));
     const smallH = Math.max(14, Math.round(scoreH * 0.62));
     const multH = Math.max(16, Math.round(scoreH * 0.68));
     const lineW = Math.max(1.3, scoreH * 0.055);
+
+    if (snap.phase === 'title') {
+      this.drawNGageTitleMenu(snap, width, height, minDim);
+      return;
+    }
 
     // 1. Top-Left: Combo counter + Path Value below it
     this.drawHollowText(String(snap.comboCounter), padX, topY + 2, smallH, '#FFFFFF', lineW * 0.9, 'left', 0.18);
@@ -769,7 +941,7 @@ export class HudRenderer {
     const scoreStr = String(Math.min(999999, Math.max(0, Math.floor(snap.score)))).padStart(6, '0');
     this.drawHollowText(scoreStr, width * 0.5, topY, scoreH, '#FFFFFF', lineW, 'center', 0.24);
 
-    const barW = Math.min(width * 0.56, scoreH * 8.2);
+    const barW = Math.min(width * 0.52, scoreH * 8.0);
     const barH = Math.max(6, Math.round(scoreH * 0.22));
     const barX = (width - barW) * 0.5;
     const barY = topY + scoreH + 6;
@@ -787,9 +959,9 @@ export class HudRenderer {
     ctx.strokeRect(barX, barY, barW, barH);
     ctx.restore();
 
-    // 3. Top-Right: Multiplier (x1..x12)
+    // 3. Top-Right: Uppercase Multiplier (X1..X20)
     this.drawHollowText(
-      `x${snap.multiplier}`,
+      `X${snap.multiplier}`,
       width - padX,
       topY + 2,
       multH,
@@ -799,13 +971,36 @@ export class HudRenderer {
       0.16
     );
 
-    // 4. Bottom-Left: Circular Sonar / Radar Dial (matching ref_01..ref_11)
+    // 3b. Compact Pause [||] button & Mute badge below X-multiplier during gameplay
+    if (snap.phase === 'playing' || snap.phase === 'paused') {
+      const btnSize = Math.max(24, Math.min(34, Math.round(minDim * 0.056)));
+      const btnX = width - padX - btnSize;
+      const btnY = topY + multH + 12;
+      this.drawPauseButton(btnX, btnY, btnSize, snap.phase === 'paused');
+      this.pauseHitbox = { x: btnX - 6, y: btnY - 6, w: btnSize + 12, h: btnSize + 12 };
+
+      if (snap.audioMuted) {
+        this.drawMuteIcon(btnX - btnSize - 8, btnY, btnSize);
+      }
+    } else if (snap.audioMuted) {
+      const iconSize = Math.max(20, Math.min(28, Math.round(minDim * 0.05)));
+      this.drawMuteIcon(width - padX - iconSize, topY + multH + 12, iconSize);
+    }
+
+    // 4. Bottom-Left: Circular Sonar / Radar Dial with directional objective blip + Power-Up Icon Box
     const dialRadius = Math.max(20, Math.min(34, Math.round(minDim * 0.056)));
     const dialX = padX + dialRadius;
     const dialY = height - padX - dialRadius;
-    this.drawRadarDial(dialX, dialY, dialRadius, snap.radarAngle);
+    this.drawRadarDial(dialX, dialY, dialRadius, snap.radarAngle, snap.objectiveBearing);
 
-    // 5. Bottom-Right: Slanted 3D Gold-trimmed 4-segment Blue Boost Meter
+    if (snap.activePowerUp) {
+      const boxSize = Math.round(dialRadius * 1.9);
+      const boxX = dialX + dialRadius + 10;
+      const boxY = dialY - boxSize * 0.5;
+      this.drawPowerUpSlot(boxX, boxY, boxSize, snap.activePowerUp.kind, snap.activePowerUp.remaining, snap.activePowerUp.duration);
+    }
+
+    // 5. Bottom-Right: Slanted 3D Gold-trimmed 4-segment Blue Boost Meter (amber-red low-energy warning)
     const meterW = Math.max(88, Math.min(156, Math.round(minDim * 0.25)));
     const meterH = Math.max(14, Math.round(meterW * 0.16));
     const meterX = width - padX - meterW;
@@ -818,7 +1013,7 @@ export class HudRenderer {
       const px = width * 0.5;
       const py = height * 0.44 + p.screenOffsetY;
       const stroke = `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
-      const mainH = Math.max(22, Math.round(scoreH * 0.85));
+      const mainH = Math.max(20, Math.round(scoreH * 0.82));
       this.drawHollowText(p.text, px, py, mainH, stroke, lineW * 0.95, 'center', 0.2);
       if (p.subText) {
         this.drawHollowText(p.subText, px, py + mainH + 4, mainH * 0.9, stroke, lineW * 0.9, 'center', 0.2);
@@ -837,72 +1032,361 @@ export class HudRenderer {
       }
     }
 
-    // 7. S N A K E S Letter Pickup Wireframe Cascade (matching ref_11_snakes_bonus.png)
+    // 7. S N A K E S Letter Pickup Wireframe Cascade
     if (snap.snakesBannerTimer > 0) {
       this.drawSnakesCascade(width, height, snap.activeLetterIndex, snap.snakesBannerTimer);
     }
 
-    // 8. Exit Unlocked Subtle Guidance
-    if (snap.phase === 'playing' && snap.exitUnlocked) {
-      const pulse = 0.65 + 0.35 * Math.sin(performance.now() * 0.008);
-      this.drawHollowText(
-        'BRIDGE OPEN',
-        width * 0.5,
-        barY + barH + 10,
-        Math.max(12, Math.round(smallH * 0.82)),
-        `rgba(180, 220, 255, ${pulse.toFixed(2)})`,
-        1.2,
-        'center',
-        0.18
-      );
+    // 8. Room Clear / Bridge Open guidance
+    if (snap.phase === 'playing') {
+      if (snap.roomTransitionTimer > 0) {
+        const pulse = Math.min(1, snap.roomTransitionTimer);
+        this.drawHollowText(
+          `ROOM ${snap.roomNumber} ${snap.roomName}`,
+          width * 0.5,
+          barY + barH + 10,
+          Math.max(12, Math.round(smallH * 0.82)),
+          `rgba(255, 255, 255, ${pulse.toFixed(2)})`,
+          1.3,
+          'center',
+          0.16
+        );
+      } else if (snap.exitUnlocked) {
+        const pulse = 0.65 + 0.35 * Math.sin(performance.now() * 0.008);
+        this.drawHollowText(
+          'BRIDGE OPEN',
+          width * 0.5,
+          barY + barH + 10,
+          Math.max(12, Math.round(smallH * 0.82)),
+          `rgba(180, 220, 255, ${pulse.toFixed(2)})`,
+          1.2,
+          'center',
+          0.18
+        );
+      }
     }
 
-    // 9. Overlays: Start, Pause, Game Over
-    if (snap.phase === 'title') {
-      this.drawOverlay(
-        width,
-        height,
-        '3D SNAKES',
-        ['HEX ROOMS', `BEST ${String(snap.highScore).padStart(6, '0')}`],
-        'TAP OR PRESS ENTER',
-        'ARROWS / SWIPE TO STEER   UP / SPACE TO BOOST'
-      );
-    } else if (snap.phase === 'paused') {
+    // 9. Pause & Game Over Overlays
+    if (snap.phase === 'paused') {
       this.drawOverlay(
         width,
         height,
         'PAUSED',
-        [`ROOM ${snap.roomNumber}`, `SCORE ${String(snap.score).padStart(6, '0')}`],
+        [`ROOM ${snap.roomNumber} ${snap.roomName}`, `SCORE ${scoreStr}`],
         'PRESS P OR TAP TO RESUME',
         ''
       );
     } else if (snap.phase === 'gameover') {
-      const reasonText =
-        snap.crashReason === 'wall'
-          ? 'WALL IMPACT'
-          : snap.crashReason === 'self'
-          ? 'SELF COLLISION'
-          : 'VOID FALL';
-      this.drawOverlay(
-        width,
-        height,
-        'GAME OVER',
-        [
-          reasonText,
-          `SCORE ${String(snap.score).padStart(6, '0')}`,
-          `BEST ${String(snap.highScore).padStart(6, '0')}`
-        ],
-        'TAP OR ENTER TO RETRY',
-        ''
-      );
+      this.drawGameOverOverlay(snap, width, height, minDim);
     }
   }
 
-  private drawRadarDial(cx: number, cy: number, r: number, angle: number): void {
+  private drawHexPill(
+    cx: number,
+    cy: number,
+    pillW: number,
+    pillH: number,
+    active: boolean,
+    width: number
+  ): void {
+    const ctx = this.ctx;
+    const bevel = Math.min(16, pillH * 0.45);
+    const x0 = cx - pillW * 0.5;
+    const x1 = cx + pillW * 0.5;
+    const y0 = cy - pillH * 0.5;
+    const y1 = cy + pillH * 0.5;
+
+    ctx.save();
+    // Twin horizontal neon-blue edge lines spanning across the screen (frame_01 / frame_02)
+    const lineGap = 3.5;
+    ctx.strokeStyle = active ? '#3860FF' : '#0E1C68';
+    ctx.lineWidth = active ? 2 : 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, cy - lineGap);
+    ctx.lineTo(x0, cy - lineGap);
+    ctx.moveTo(0, cy + lineGap);
+    ctx.lineTo(x0, cy + lineGap);
+    ctx.moveTo(x1, cy - lineGap);
+    ctx.lineTo(width, cy - lineGap);
+    ctx.moveTo(x1, cy + lineGap);
+    ctx.lineTo(width, cy + lineGap);
+    ctx.stroke();
+
+    // Hex-beveled navy menu pill
+    ctx.beginPath();
+    ctx.moveTo(x0 + bevel, y0);
+    ctx.lineTo(x1 - bevel, y0);
+    ctx.lineTo(x1, cy);
+    ctx.lineTo(x1 - bevel, y1);
+    ctx.lineTo(x0 + bevel, y1);
+    ctx.lineTo(x0, cy);
+    ctx.closePath();
+
+    ctx.fillStyle = active ? '#101C78' : '#080C4A';
+    ctx.fill();
+    ctx.strokeStyle = active ? '#90C8FF' : '#243C98';
+    ctx.lineWidth = active ? 2.2 : 1.2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawNGageTitleMenu(
+    snap: HudSnapshot,
+    width: number,
+    height: number,
+    minDim: number
+  ): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+    ctx.fillRect(0, 0, width, height);
+
+    // Subtle tiled SNAKES watermark pattern matching frame_01 / frame_02
+    const wmSize = Math.max(24, Math.round(minDim * 0.08));
+    const stepX = wmSize * 5.2;
+    const stepY = wmSize * 2.6;
+    for (let row = 0; row * stepY < height + stepY; row++) {
+      const offsetX = (row % 2) * (stepX * 0.45);
+      for (let col = -1; col * stepX < width + stepX; col++) {
+        const wx = col * stepX + offsetX;
+        const wy = row * stepY + 12;
+        this.drawHollowText('SNAKES', wx, wy, wmSize, 'rgba(130, 18, 18, 0.34)', 1.4, 'left', 0.16);
+      }
+    }
+
+    const titleH = Math.max(26, Math.min(46, Math.round(minDim * 0.08)));
+    this.drawHollowText('3D SNAKES', width * 0.5, height * 0.09, titleH, '#FFFFFF', 2.0, 'center', 0.22);
+
+    const pillW = Math.min(width * 0.78, 360);
+    const pillH = Math.max(34, Math.min(46, Math.round(height * 0.068)));
+    const labelH = Math.max(12, Math.round(pillH * 0.38));
+
+    if (snap.menuSubscreen === 'main') {
+      const items: Array<{ label: string; action: TitleHitAction }> = [
+        { label: 'START GAME', action: 'start' },
+        {
+          label: `ROOM ${snap.selectedStartRoom + 1}: ${snap.selectedStartRoomName}`,
+          action: 'room_select'
+        },
+        { label: 'HIGH SCORES', action: 'high_scores' },
+        { label: 'HOW TO PLAY', action: 'instructions' }
+      ];
+
+      const startY = height * 0.31;
+      const rowStep = pillH + Math.max(12, Math.round(height * 0.022));
+
+      for (let i = 0; i < items.length; i++) {
+        const cy = startY + i * rowStep;
+        const isFocused = snap.menuSelection === i;
+        this.drawHexPill(width * 0.5, cy, pillW, pillH, isFocused, width);
+
+        const textColor = isFocused ? '#FFFFFF' : '#7084C8';
+        this.drawHollowText(
+          items[i].label,
+          width * 0.5,
+          cy - labelH * 0.5,
+          labelH,
+          textColor,
+          isFocused ? 1.45 : 1.1,
+          'center',
+          0.14
+        );
+
+        const x0 = width * 0.5 - pillW * 0.5;
+        const y0 = cy - pillH * 0.5;
+
+        if (i === 1) {
+          // Green < > selector triangles on SELECT ROOM pill (frame_02)
+          const arrowW = Math.max(32, pillW * 0.16);
+          const triSize = Math.max(6, pillH * 0.22);
+          const leftArrowX = x0 + 18;
+          const rightArrowX = x0 + pillW - 18;
+
+          ctx.fillStyle = '#20E840';
+          ctx.beginPath();
+          ctx.moveTo(leftArrowX, cy);
+          ctx.lineTo(leftArrowX + triSize, cy - triSize);
+          ctx.lineTo(leftArrowX + triSize, cy + triSize);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.moveTo(rightArrowX, cy);
+          ctx.lineTo(rightArrowX - triSize, cy - triSize);
+          ctx.lineTo(rightArrowX - triSize, cy + triSize);
+          ctx.closePath();
+          ctx.fill();
+
+          this.titleHitboxes.push({ x: x0, y: y0, w: arrowW, h: pillH, action: 'room_prev' });
+          this.titleHitboxes.push({
+            x: x0 + pillW - arrowW,
+            y: y0,
+            w: arrowW,
+            h: pillH,
+            action: 'room_next'
+          });
+          this.titleHitboxes.push({
+            x: x0 + arrowW,
+            y: y0,
+            w: pillW - arrowW * 2,
+            h: pillH,
+            action: 'room_select'
+          });
+        } else {
+          this.titleHitboxes.push({
+            x: x0,
+            y: y0,
+            w: pillW,
+            h: pillH,
+            action: items[i].action
+          });
+        }
+      }
+
+      const hintH = Math.max(10, Math.round(minDim * 0.025));
+      this.drawHollowText(
+        'ENTER TO PLAY   ARROWS TO SELECT',
+        width * 0.5,
+        height * 0.84,
+        hintH,
+        '#90A8E8',
+        1.0,
+        'center',
+        0.12
+      );
+    } else if (snap.menuSubscreen === 'high_scores') {
+      const subH = Math.max(16, Math.round(minDim * 0.036));
+      this.drawHollowText('HIGH SCORES', width * 0.5, height * 0.24, subH, '#88C0FF', 1.5, 'center', 0.16);
+
+      const scoreStr = String(Math.min(999999, Math.max(0, Math.floor(snap.highScore)))).padStart(6, '0');
+      this.drawHollowText('BEST SCORE', width * 0.5, height * 0.35, subH * 0.85, '#B8C8FF', 1.2, 'center', 0.15);
+      this.drawHollowText(scoreStr, width * 0.5, height * 0.41, subH * 1.35, '#FFFFFF', 1.8, 'center', 0.22);
+
+      this.drawHollowText(
+        `BEST ROOM ${snap.bestRoomReached}`,
+        width * 0.5,
+        height * 0.54,
+        subH * 0.88,
+        '#B8C8FF',
+        1.2,
+        'center',
+        0.15
+      );
+      this.drawSnakeLettersRow(width * 0.5, height * 0.63, minDim, snap.lettersCollected);
+
+      const backY = height * 0.78;
+      this.drawHexPill(width * 0.5, backY, pillW * 0.7, pillH, true, width);
+      this.drawHollowText('BACK', width * 0.5, backY - labelH * 0.5, labelH, '#FFFFFF', 1.4, 'center', 0.16);
+      this.titleHitboxes.push({
+        x: width * 0.5 - pillW * 0.35,
+        y: backY - pillH * 0.5,
+        w: pillW * 0.7,
+        h: pillH,
+        action: 'back'
+      });
+    } else {
+      const subH = Math.max(15, Math.round(minDim * 0.032));
+      this.drawHollowText('HOW TO PLAY', width * 0.5, height * 0.22, subH * 1.1, '#88C0FF', 1.5, 'center', 0.16);
+
+      const lines = [
+        'LEFT / RIGHT OR SWIPE TO TURN',
+        'UP / SPACE OR BOT-RIGHT TO BOOST',
+        'EAT CRYSTALS TO OPEN EXIT',
+        'COLLECT S N A K E S LETTERS',
+        'MAGNET  SHIELD  OVERDRIVE'
+      ];
+      let y = height * 0.33;
+      const lineStep = Math.max(24, Math.round(height * 0.062));
+      for (const line of lines) {
+        this.drawHollowText(line, width * 0.5, y, Math.max(10, Math.round(subH * 0.78)), '#FFFFFF', 1.1, 'center', 0.1);
+        y += lineStep;
+      }
+
+      const backY = height * 0.78;
+      this.drawHexPill(width * 0.5, backY, pillW * 0.7, pillH, true, width);
+      this.drawHollowText('BACK', width * 0.5, backY - labelH * 0.5, labelH, '#FFFFFF', 1.4, 'center', 0.16);
+      this.titleHitboxes.push({
+        x: width * 0.5 - pillW * 0.35,
+        y: backY - pillH * 0.5,
+        w: pillW * 0.7,
+        h: pillH,
+        action: 'back'
+      });
+    }
+
+    ctx.restore();
+  }
+
+  private drawPauseButton(x: number, y: number, size: number, paused: boolean): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.fillStyle = paused ? 'rgba(32, 64, 180, 0.85)' : 'rgba(8, 16, 52, 0.78)';
+    ctx.fillRect(x, y, size, size);
+    ctx.strokeStyle = paused ? '#FFFFFF' : '#7090D8';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y, size, size);
+
+    ctx.fillStyle = '#FFFFFF';
+    if (paused) {
+      // Play triangle
+      ctx.beginPath();
+      ctx.moveTo(x + size * 0.34, y + size * 0.24);
+      ctx.lineTo(x + size * 0.76, y + size * 0.5);
+      ctx.lineTo(x + size * 0.34, y + size * 0.76);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      // Twin pause bars
+      const barW = Math.max(2, Math.round(size * 0.15));
+      const barH = Math.round(size * 0.5);
+      const barY = y + (size - barH) * 0.5;
+      ctx.fillRect(x + size * 0.28, barY, barW, barH);
+      ctx.fillRect(x + size * 0.57, barY, barW, barH);
+    }
+    ctx.restore();
+  }
+
+  private drawMuteIcon(x: number, y: number, size: number): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.strokeStyle = '#FF7070';
+    ctx.lineWidth = 1.6;
+    ctx.fillStyle = 'rgba(20, 8, 8, 0.72)';
+    ctx.fillRect(x, y, size, size);
+    ctx.strokeRect(x, y, size, size);
+
+    // Speaker cone + X slash
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.moveTo(x + size * 0.22, y + size * 0.4);
+    ctx.lineTo(x + size * 0.36, y + size * 0.4);
+    ctx.lineTo(x + size * 0.54, y + size * 0.24);
+    ctx.lineTo(x + size * 0.54, y + size * 0.76);
+    ctx.lineTo(x + size * 0.36, y + size * 0.6);
+    ctx.lineTo(x + size * 0.22, y + size * 0.6);
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#FF5050';
+    ctx.beginPath();
+    ctx.moveTo(x + size * 0.64, y + size * 0.34);
+    ctx.lineTo(x + size * 0.84, y + size * 0.66);
+    ctx.moveTo(x + size * 0.84, y + size * 0.34);
+    ctx.lineTo(x + size * 0.64, y + size * 0.66);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawRadarDial(
+    cx: number,
+    cy: number,
+    r: number,
+    angle: number,
+    objectiveBearing: number
+  ): void {
     const ctx = this.ctx;
     ctx.save();
 
-    // Outer dark disc
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fillStyle = '#080808';
@@ -911,7 +1395,6 @@ export class HudRenderer {
     ctx.strokeStyle = '#9E9E9E';
     ctx.stroke();
 
-    // Inner pie sectors matching ref_01..ref_11
     const innerR = r * 0.78;
     const sweepStart = angle;
     ctx.beginPath();
@@ -928,12 +1411,91 @@ export class HudRenderer {
     ctx.fillStyle = '#6A5858';
     ctx.fill();
 
-    // Inner center dot
+    // Directional objective blip (bearing 0 = straight up / -PI/2 in canvas coords)
+    const canvasAngle = objectiveBearing - Math.PI * 0.5;
+    const blipR = r * 0.68;
+    const bx = cx + Math.cos(canvasAngle) * blipR;
+    const by = cy + Math.sin(canvasAngle) * blipR;
     ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.22, 0, Math.PI * 2);
+    ctx.arc(bx, by, Math.max(2.5, r * 0.14), 0, Math.PI * 2);
+    ctx.fillStyle = '#48FF68';
+    ctx.fill();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.2, 0, Math.PI * 2);
     ctx.fillStyle = '#181818';
     ctx.fill();
 
+    ctx.restore();
+  }
+
+  private drawPowerUpSlot(
+    x: number,
+    y: number,
+    size: number,
+    kind: PowerUpKind,
+    remaining: number,
+    duration: number
+  ): void {
+    const ctx = this.ctx;
+    const frac = Math.max(0, Math.min(1, remaining / Math.max(0.01, duration)));
+    const accent =
+      kind === 'magnet' ? '#40E8FF' : kind === 'shield' ? '#48FF88' : '#FFB820';
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(12, 16, 28, 0.86)';
+    ctx.fillRect(x, y, size, size);
+    ctx.strokeStyle = '#A8C898';
+    ctx.lineWidth = 1.8;
+    ctx.strokeRect(x, y, size, size);
+
+    const cx = x + size * 0.5;
+    const cy = y + size * 0.48;
+    const r = size * 0.26;
+
+    // Power-up vector emblem
+    ctx.strokeStyle = accent;
+    ctx.fillStyle = accent;
+    ctx.lineWidth = 2.2;
+    if (kind === 'magnet') {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, Math.PI, 0, false);
+      ctx.stroke();
+      ctx.fillRect(cx - r - 1.5, cy, 3, r * 0.8);
+      ctx.fillRect(cx + r - 1.5, cy, 3, r * 0.8);
+    } else if (kind === 'shield') {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - r);
+      ctx.lineTo(cx + r, cy - r * 0.35);
+      ctx.lineTo(cx + r * 0.65, cy + r * 0.65);
+      ctx.lineTo(cx, cy + r);
+      ctx.lineTo(cx - r * 0.65, cy + r * 0.65);
+      ctx.lineTo(cx - r, cy - r * 0.35);
+      ctx.closePath();
+      ctx.stroke();
+    } else {
+      // 3-orb overdrive cluster matching frame_11
+      const offsets = [
+        [0, -r * 0.55],
+        [-r * 0.55, r * 0.45],
+        [r * 0.55, r * 0.45]
+      ];
+      for (const [ox, oy] of offsets) {
+        ctx.beginPath();
+        ctx.arc(cx + ox, cy + oy, r * 0.36, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Countdown bar at bottom of icon box
+    const barW = size - 6;
+    ctx.fillStyle = '#182030';
+    ctx.fillRect(x + 3, y + size - 6, barW, 3);
+    ctx.fillStyle = accent;
+    ctx.fillRect(x + 3, y + size - 6, barW * frac, 3);
     ctx.restore();
   }
 
@@ -941,9 +1503,10 @@ export class HudRenderer {
     const ctx = this.ctx;
     const skew = h * 0.35;
     const depth = 5;
+    const lowEnergy = energy < 0.25;
 
     ctx.save();
-    // 3D gold bottom/right bevel shadow
+    // 3D gold or warm orange-red bottom/right bevel shadow when energy < 0.25 (frame_11)
     ctx.beginPath();
     ctx.moveTo(x, y + h);
     ctx.lineTo(x + w - skew, y + h);
@@ -952,7 +1515,7 @@ export class HudRenderer {
     ctx.lineTo(x + w - skew, y + h + depth);
     ctx.lineTo(x, y + h + depth);
     ctx.closePath();
-    ctx.fillStyle = '#8A5400';
+    ctx.fillStyle = lowEnergy ? '#B83000' : '#8A5400';
     ctx.fill();
 
     // Dark interior track
@@ -962,10 +1525,10 @@ export class HudRenderer {
     ctx.lineTo(x + w - skew, y + h);
     ctx.lineTo(x, y + h);
     ctx.closePath();
-    ctx.fillStyle = '#000820';
+    ctx.fillStyle = lowEnergy ? '#2A0800' : '#000820';
     ctx.fill();
 
-    // 4 slanted blue boost segments
+    // 4 slanted boost segments
     const segments = 4;
     const filledFloat = Math.max(0, Math.min(1, energy)) * segments;
     const segW = (w - skew) / segments;
@@ -980,28 +1543,26 @@ export class HudRenderer {
         ctx.lineTo(sx1, y + h - 2);
         ctx.lineTo(sx0, y + h - 2);
         ctx.closePath();
-        ctx.fillStyle = '#0038FF';
+        ctx.fillStyle = lowEnergy ? '#FF4810' : '#0038FF';
         ctx.fill();
       }
-      // Segment divider ticks
       if (i > 0) {
         ctx.beginPath();
         ctx.moveTo(x + i * segW + skew * 0.85, y + 1);
         ctx.lineTo(x + i * segW, y + h - 1);
-        ctx.strokeStyle = '#182860';
+        ctx.strokeStyle = lowEnergy ? '#501808' : '#182860';
         ctx.lineWidth = 1;
         ctx.stroke();
       }
     }
 
-    // Gold 3D outer rim
     ctx.beginPath();
     ctx.moveTo(x + skew, y);
     ctx.lineTo(x + w, y);
     ctx.lineTo(x + w - skew, y + h);
     ctx.lineTo(x, y + h);
     ctx.closePath();
-    ctx.strokeStyle = '#C88810';
+    ctx.strokeStyle = lowEnergy ? '#FF6820' : '#C88810';
     ctx.lineWidth = 2.2;
     ctx.stroke();
     ctx.restore();
@@ -1032,6 +1593,149 @@ export class HudRenderer {
     }
   }
 
+  private drawSnakeLettersRow(
+    cx: number,
+    y: number,
+    minDim: number,
+    collected: boolean[]
+  ): void {
+    const letters = ['S', 'N', 'A', 'K', 'E', 'S'];
+    const letterH = Math.max(16, Math.round(minDim * 0.036));
+    const step = letterH * 1.25;
+    const startX = cx - ((letters.length - 1) * step) * 0.5;
+    for (let i = 0; i < letters.length; i++) {
+      const hit = Boolean(collected[i]);
+      this.drawHollowText(
+        letters[i],
+        startX + i * step,
+        y,
+        letterH,
+        hit ? '#58FF68' : '#404858',
+        hit ? 1.7 : 1.1,
+        'center',
+        0
+      );
+    }
+  }
+
+  private drawSnakeProgressBar(
+    cx: number,
+    cy: number,
+    barW: number,
+    progress: number
+  ): void {
+    const ctx = this.ctx;
+    const halfW = barW * 0.5;
+    const bodyH = 7;
+    const headLen = 18;
+    const headHalfH = 12;
+    const tailTipX = cx - halfW;
+    const neckX = cx + halfW - headLen;
+    const headTipX = cx + halfW;
+
+    const traceSnakePath = () => {
+      ctx.beginPath();
+      ctx.moveTo(tailTipX, cy);
+      ctx.lineTo(tailTipX + 22, cy - bodyH);
+      ctx.lineTo(neckX - headLen * 0.6, cy - bodyH);
+      ctx.lineTo(neckX, cy - headHalfH);
+      ctx.lineTo(headTipX, cy);
+      ctx.lineTo(neckX, cy + headHalfH);
+      ctx.lineTo(neckX - headLen * 0.6, cy + bodyH);
+      ctx.lineTo(tailTipX + 22, cy + bodyH);
+      ctx.closePath();
+    };
+
+    ctx.save();
+    traceSnakePath();
+    ctx.fillStyle = '#0A0A10';
+    ctx.fill();
+
+    // Clip to snake silhouette and fill progress from left (tail) to right (head)
+    const fillX = tailTipX + barW * Math.max(0.06, Math.min(1, progress));
+    ctx.save();
+    traceSnakePath();
+    ctx.clip();
+    ctx.fillStyle = '#F01010';
+    ctx.fillRect(tailTipX, cy - headHalfH - 2, fillX - tailTipX, headHalfH * 2 + 4);
+    ctx.restore();
+
+    traceSnakePath();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawGameOverOverlay(
+    snap: HudSnapshot,
+    width: number,
+    height: number,
+    minDim: number
+  ): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+    ctx.fillRect(0, 0, width, height);
+
+    const titleH = Math.max(24, Math.min(44, Math.round(minDim * 0.078)));
+    const labelH = Math.max(13, Math.round(titleH * 0.44));
+    const digitH = Math.max(22, Math.min(42, Math.round(minDim * 0.075)));
+
+    const reasonText =
+      snap.crashReason === 'wall'
+        ? 'WALL IMPACT'
+        : snap.crashReason === 'self'
+        ? 'SELF COLLISION'
+        : 'VOID FALL';
+
+    this.drawHollowText('GAME OVER', width * 0.5, height * 0.14, titleH, '#FFFFFF', 1.9, 'center', 0.2);
+    this.drawHollowText(
+      `ROOM ${snap.roomNumber} - ${reasonText}`,
+      width * 0.5,
+      height * 0.14 + titleH + 10,
+      labelH,
+      '#B8C8FF',
+      1.2,
+      'center',
+      0.14
+    );
+
+    // Level Progress Snake Silhouette Bar (frame_08)
+    const snakeBarY = height * 0.36;
+    this.drawHollowText('LEVEL', width * 0.5, snakeBarY - labelH - 12, labelH, '#C0C8D8', 1.2, 'center', 0.16);
+    this.drawSnakeProgressBar(width * 0.5, snakeBarY, Math.min(width * 0.72, 280), snap.evolutionProgress);
+
+    // Final Score & Best Score
+    const scoreStr = String(Math.min(999999, Math.max(0, Math.floor(snap.score)))).padStart(6, '0');
+    const bestStr = String(Math.min(999999, Math.max(0, Math.floor(snap.highScore)))).padStart(6, '0');
+
+    this.drawHollowText('FINAL SCORE', width * 0.5, height * 0.47, labelH, '#C0C8D8', 1.2, 'center', 0.16);
+    this.drawHollowText(scoreStr, width * 0.5, height * 0.52, digitH, '#FFFFFF', 1.8, 'center', 0.22);
+
+    this.drawHollowText(`BEST ${bestStr}`, width * 0.5, height * 0.64, labelH * 1.15, '#B8C8FF', 1.3, 'center', 0.18);
+
+    // S N A K E S collected status
+    this.drawSnakeLettersRow(width * 0.5, height * 0.72, minDim, snap.lettersCollected);
+
+    // Retry CTA box
+    const cta = 'TAP OR ENTER TO RETRY';
+    const ctaH = Math.max(14, Math.round(titleH * 0.46));
+    const boxW = Math.min(width * 0.86, ctaH * cta.length * 0.9 + 34);
+    const boxH = ctaH + 20;
+    const boxX = (width - boxW) * 0.5;
+    const boxY = height * 0.81;
+
+    ctx.fillStyle = 'rgba(10, 24, 72, 0.85)';
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.strokeStyle = '#D49414';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(boxX, boxY, boxW, boxH);
+    this.drawHollowText(cta, width * 0.5, boxY + 10, ctaH, '#FFFFFF', 1.4, 'center', 0.14);
+
+    ctx.restore();
+  }
+
   private drawOverlay(
     width: number,
     height: number,
@@ -1059,7 +1763,6 @@ export class HudRenderer {
       y += lineH + 10;
     }
 
-    // Crisp retro bordered CTA box
     const boxW = Math.min(width * 0.84, ctaH * cta.length * 0.9 + 36);
     const boxH = ctaH + 22;
     const boxX = (width - boxW) * 0.5;
