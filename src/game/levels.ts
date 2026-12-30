@@ -485,6 +485,35 @@ export function buildRoom(roomIndex: number, origin: HexCoord): RoomDefinition {
     collected: false
   };
 
+  // Populate equivalent mirrored flipside map (underside crystals, power paths, and pillars)
+  for (const tile of tileMap.values()) {
+    if (tile.kind === 'bridge') {
+      tile.bottomKind = 'bridge';
+      tile.bottomHasObstacle = false;
+      tile.bottomCrystalActive = false;
+      tile.bottomFlashTimer = 0;
+      continue;
+    }
+    const dq = tile.q - origin.q;
+    const dr = tile.r - origin.r;
+    // Reflect left-right across hex x-axis: (dq, dr) -> (-dq, dr + dq)
+    const mirror = tileMap.get(hexKey(origin.q - dq, origin.r + dr + dq));
+    const src = mirror && mirror.kind !== 'bridge' ? mirror : tile;
+    tile.bottomKind = src.kind === 'letter_pad' ? 'floor' : src.kind;
+    tile.bottomCrystalActive = src.crystalActive;
+    // Keep central corridor AND all outer edge/corner tiles clear of underside pillars so flips are never unfair
+    const isOuterEdge =
+      !tileMap.has(hexKey(tile.q + 1, tile.r)) ||
+      !tileMap.has(hexKey(tile.q - 1, tile.r)) ||
+      !tileMap.has(hexKey(tile.q, tile.r + 1)) ||
+      !tileMap.has(hexKey(tile.q, tile.r - 1)) ||
+      !tileMap.has(hexKey(tile.q + 1, tile.r - 1)) ||
+      !tileMap.has(hexKey(tile.q - 1, tile.r + 1));
+    const safeEdge = isOuterEdge || (dq === 0 && dr >= -4 && dr <= 4);
+    tile.bottomHasObstacle = safeEdge ? false : src.hasObstacle && !src.crystalActive;
+    tile.bottomFlashTimer = 0;
+  }
+
   return {
     roomIndex,
     roomName: meta.name,

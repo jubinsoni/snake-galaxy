@@ -574,7 +574,7 @@ async function run() {
     const multHC = Math.max(16, Math.round(scoreHC * 0.68));
     const btnSizeC = Math.max(24, Math.min(34, Math.round(minDimC * 0.056)));
     const pauseClickX = widthC - padXC - btnSizeC * 0.5;
-    const pauseClickY = topYC + multHC + 12 + btnSizeC * 0.5;
+    const pauseClickY = topYC + 2 + btnSizeC * 0.5;
 
     const headingBeforePause = snap.heading;
     await pageC.mouse.click(pauseClickX, pauseClickY);

@@ -28,9 +28,12 @@ interface TileVisual {
   mat: THREE.MeshLambertMaterial;
   obstacleMesh?: THREE.Mesh;
   crystalMesh?: THREE.Mesh;
+  bottomObstacleMesh?: THREE.Mesh;
+  bottomCrystalMesh?: THREE.Mesh;
   bridgeLine?: THREE.LineLoop;
   wireframeLine: THREE.LineLoop;
   baseColor: number;
+  bottomBaseColor: number;
   roomIndex: number;
   kind: RoomTile['kind'];
 }
@@ -49,11 +52,11 @@ const MAX_SHOCKWAVES = 8;
 const ACTIVE_OUTLINE_COUNT = 6;
 
 const THEME_PALETTES: Record<RoomTheme, { light: number; dark: number }> = {
-  inferno: { light: 0xd45208, dark: 0x8a2800 },
-  crimson: { light: 0xb81018, dark: 0x6a040c },
-  cyber_teal: { light: 0x1a96a8, dark: 0x0b4c5c },
-  violet_void: { light: 0x5c2898, dark: 0x2a0e54 },
-  dome_dusk: { light: 0x66488a, dark: 0x36264e }
+  inferno: { light: 0xe05808, dark: 0x621800 },
+  crimson: { light: 0xc8141c, dark: 0x480208 },
+  cyber_teal: { light: 0x20a8bc, dark: 0x073440 },
+  violet_void: { light: 0x6830ae, dark: 0x1e0840 },
+  dome_dusk: { light: 0x7454a0, dark: 0x26183a }
 };
 
 export class SceneRenderer {
@@ -90,6 +93,8 @@ export class SceneRenderer {
   private bridgeLineMat: THREE.LineBasicMaterial;
   private obstacleMat: THREE.MeshLambertMaterial;
   private crystalMatBlue: THREE.MeshLambertMaterial;
+  private crystalMatGreen: THREE.MeshLambertMaterial;
+  private crystalMatYellow: THREE.MeshLambertMaterial;
   private crystalMatSilver: THREE.MeshLambertMaterial;
   private whiteLineMat: THREE.LineBasicMaterial;
 
@@ -109,9 +114,14 @@ export class SceneRenderer {
   private scratchColor = new THREE.Color();
   private scratchLavender = new THREE.Color(0x9aa8ff);
   private scratchRoyalBlue = new THREE.Color(0x2048ff);
+  private scratchMint = new THREE.Color(0x66ff99);
+  private scratchEmerald = new THREE.Color(0x18c840);
+  private scratchPaleGold = new THREE.Color(0xffee66);
+  private scratchAmber = new THREE.Color(0xffaa00);
   private scratchWhite = new THREE.Color(0xffffff);
 
   private cameraYaw = 0;
+  private flipAngle = 0;
   private animTime = 0;
   private clearedRoomWireframeIndex = -1;
   private onContextLostCb?: () => void;
@@ -127,7 +137,7 @@ export class SceneRenderer {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x000000);
-    this.scene.fog = new THREE.Fog(0x000000, 12, 28);
+    this.scene.fog = new THREE.FogExp2(0x000000, 0.068);
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
@@ -161,11 +171,11 @@ export class SceneRenderer {
     }
 
     // Calibrated Three.js r174 lighting for crisp retro flat-shaded palette
-    const ambient = new THREE.AmbientLight(0xffffff, 1.38);
+    const ambient = new THREE.AmbientLight(0xffffff, 0.92);
     this.scene.add(ambient);
 
-    const dirLight = new THREE.DirectionalLight(0xffffff, 2.2);
-    dirLight.position.set(-7, 14, 9);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 2.65);
+    dirLight.position.set(-5, 16, 7);
     this.scene.add(dirLight);
 
     this.scene.add(this.tileGroup);
@@ -178,8 +188,18 @@ export class SceneRenderer {
       flatShading: true
     });
     this.crystalMatBlue = new THREE.MeshLambertMaterial({
-      color: 0x4868ff,
-      emissive: 0x2438b0,
+      color: 0x4878ff,
+      emissive: 0x2040c8,
+      flatShading: true
+    });
+    this.crystalMatGreen = new THREE.MeshLambertMaterial({
+      color: 0x44ff78,
+      emissive: 0x108830,
+      flatShading: true
+    });
+    this.crystalMatYellow = new THREE.MeshLambertMaterial({
+      color: 0xffe838,
+      emissive: 0x986800,
       flatShading: true
     });
     this.crystalMatSilver = new THREE.MeshLambertMaterial({
@@ -223,7 +243,7 @@ export class SceneRenderer {
     this.powerUpWireMat = new THREE.LineBasicMaterial({ color: 0xffffff });
 
     this.hexTileGeo = this.createTwoRingHexTileGeometry(HEX_RADIUS * 0.94, 0.78, 0.09, -0.09);
-    this.obstacleGeo = this.createFlatHexPrismGeometry(HEX_RADIUS * 0.9, 0.94, -0.08);
+    this.obstacleGeo = this.createFlatHexPrismGeometry(HEX_RADIUS * 0.9, 1.22, -0.08);
     this.crystalGeo = this.createCrystalFinGeometry();
     this.hexOutlineGeo = this.createFlatHexLoopGeometry(HEX_RADIUS * 0.95);
     this.diamondWaveGeo = this.createDiamondLoopGeometry(1.0);
@@ -310,6 +330,23 @@ export class SceneRenderer {
         ox0, yTop, oz0, sideR, sideG, sideB,
         ox1, yBot, oz1, sideR, sideG, sideB,
         ox0, yBot, oz0, sideR, sideG, sideB
+      );
+
+      // 4. Double-sided underside inner pad & dark bevel (CW winding for -Y normal; neutral tint preserves yellow/green)
+      pushTri(
+        0, yBot, 0, 0.94, 0.94, 0.96,
+        ix0, yBot, iz0, 0.94, 0.94, 0.96,
+        ix1, yBot, iz1, 0.94, 0.94, 0.96
+      );
+      pushTri(
+        ix0, yBot, iz0, rimR, rimG, rimB,
+        ox1, yBot, oz1, rimR, rimG, rimB,
+        ix1, yBot, iz1, rimR, rimG, rimB
+      );
+      pushTri(
+        ix0, yBot, iz0, rimR, rimG, rimB,
+        ox0, yBot, oz0, rimR, rimG, rimB,
+        ox1, yBot, oz1, rimR, rimG, rimB
       );
     }
 
@@ -420,8 +457,8 @@ export class SceneRenderer {
     headGeo.computeVertexNormals();
 
     const headMat = new THREE.MeshLambertMaterial({
-      color: 0xff0808,
-      emissive: 0x550000,
+      color: 0xff1010,
+      emissive: 0x220000,
       flatShading: true
     });
     this.headMesh = new THREE.Mesh(headGeo, headMat);
@@ -459,8 +496,8 @@ export class SceneRenderer {
     this.snakeGroup.add(this.headMesh);
 
     const segMat = new THREE.MeshLambertMaterial({
-      color: 0xe00000,
-      emissive: 0x420000,
+      color: 0xe60808,
+      emissive: 0x180000,
       flatShading: true
     });
 
@@ -502,7 +539,8 @@ export class SceneRenderer {
     segIdx: number,
     totalLength: number,
     front: TrailSample,
-    back: TrailSample
+    back: TrailSample,
+    side: 1 | -1 = 1
   ): void {
     const taperF = this.computeSegmentTaper(segIdx, totalLength);
     const taperB = this.computeSegmentTaper(segIdx + 1, totalLength);
@@ -538,10 +576,10 @@ export class SceneRenderer {
     const bTRx = back.x + topWB * cosB;
     const bTRz = back.z + topWB * sinB;
 
-    const yBaseF = (front.y ?? 0) + 0.04;
-    const yBaseB = (back.y ?? front.y ?? 0) + 0.04;
-    const yTopF = yBaseF + hF;
-    const yTopB = yBaseB + hB;
+    const yBaseF = (front.y ?? 0) + (side === 1 ? 0.04 : -0.13);
+    const yBaseB = (back.y ?? front.y ?? 0) + (side === 1 ? 0.04 : -0.13);
+    const yTopF = yBaseF + hF * side;
+    const yTopB = yBaseB + hB * side;
 
     const mp = vis.meshPos;
     let o = 0;
@@ -550,9 +588,16 @@ export class SceneRenderer {
       bx: number, by: number, bz: number,
       cx: number, cy: number, cz: number
     ) => {
-      mp[o++] = ax; mp[o++] = ay; mp[o++] = az;
-      mp[o++] = bx; mp[o++] = by; mp[o++] = bz;
-      mp[o++] = cx; mp[o++] = cy; mp[o++] = cz;
+      if (side === 1) {
+        mp[o++] = ax; mp[o++] = ay; mp[o++] = az;
+        mp[o++] = bx; mp[o++] = by; mp[o++] = bz;
+        mp[o++] = cx; mp[o++] = cy; mp[o++] = cz;
+      } else {
+        // Flip triangle winding so outward normals face away from underside
+        mp[o++] = ax; mp[o++] = ay; mp[o++] = az;
+        mp[o++] = cx; mp[o++] = cy; mp[o++] = cz;
+        mp[o++] = bx; mp[o++] = by; mp[o++] = bz;
+      }
     };
 
     // Top ridge plateau
@@ -570,7 +615,7 @@ export class SceneRenderer {
 
     // Crisp white collar seam, side base rims, and top center spine
     const lp = vis.linePos;
-    const lineY = 0.012;
+    const lineY = 0.012 * side;
     let lo = 0;
     const setSeg = (
       ax: number, ay: number, az: number,
@@ -740,6 +785,7 @@ export class SceneRenderer {
 
   public resetTransientVisuals(): void {
     this.clearedRoomWireframeIndex = -1;
+    this.flipAngle = 0;
     for (const p of this.particles) {
       p.life = 0;
       p.mesh.visible = false;
@@ -761,17 +807,18 @@ export class SceneRenderer {
     return (r << 16) | (g << 8) | b;
   }
 
-  private getTileBaseColor(tile: RoomTile): number {
+  private getTileBaseColor(tile: RoomTile, kindOverride?: RoomTile['kind']): number {
+    const kind = kindOverride ?? tile.kind;
     const isLight = ((tile.q + tile.r) & 1) === 0;
     const parityFactor = isLight ? 1.0 : 0.72;
 
-    if (tile.kind === 'path_blue') return isLight ? 0x002ce0 : 0x001cb0;
-    if (tile.kind === 'path_green') return isLight ? 0x20a424 : 0x147818;
-    if (tile.kind === 'path_yellow') return isLight ? 0xd8cc00 : 0xa89c00;
-    if (tile.kind === 'letter_pad') return isLight ? 0x20b028 : 0x14821c;
-    if (tile.kind === 'bridge') return 0x2048e8;
+    if (kind === 'path_blue') return isLight ? 0x002ce0 : 0x001cb0;
+    if (kind === 'path_green') return isLight ? 0x20a424 : 0x147818;
+    if (kind === 'path_yellow') return isLight ? 0xd8cc00 : 0xa89c00;
+    if (kind === 'letter_pad') return isLight ? 0x28e078 : 0x18a050;
+    if (kind === 'bridge') return 0x2048e8;
 
-    if (tile.colorOverride !== undefined) {
+    if (kindOverride === undefined && tile.colorOverride !== undefined) {
       return this.shadeHex(tile.colorOverride, parityFactor);
     }
 
@@ -834,26 +881,63 @@ export class SceneRenderer {
     return group;
   }
 
-  private applyTileFlashColor(vis: TileVisual, flashTimer: number): void {
-    // White -> ice lavender -> royal blue -> baseColor via vis.mat.color only; emissive stays 0x000000
-    vis.mat.emissive.setHex(0x000000);
+  private getCrystalMaterial(kind: RoomTile['kind'], useSilverFallback: boolean): THREE.MeshLambertMaterial {
+    if (kind === 'path_green') return this.crystalMatGreen;
+    if (kind === 'path_yellow') return this.crystalMatYellow;
+    if (kind === 'path_blue') return this.crystalMatBlue;
+    return useSilverFallback ? this.crystalMatSilver : this.crystalMatBlue;
+  }
+
+  private applyTileFlashColor(
+    vis: TileVisual,
+    flashTimer: number,
+    activeBaseColor: number,
+    activeKind: RoomTile['kind'],
+    hasActiveCrystal: boolean,
+    tileR: number
+  ): void {
+    // Per-color flash ramp + subtle travelling emissive pulse along uncollected crystal paths
     if (flashTimer <= 0) {
-      vis.mat.color.setHex(vis.baseColor);
+      vis.mat.color.setHex(activeBaseColor);
+      if (hasActiveCrystal && activeKind.startsWith('path_')) {
+        const wave = 0.5 + 0.5 * Math.sin(this.animTime * 4.2 - tileR * 0.85);
+        const pulse = 0.08 + wave * 0.2;
+        vis.mat.emissive.setHex(activeBaseColor).multiplyScalar(pulse);
+      } else if (activeKind === 'letter_pad') {
+        const wave = 0.5 + 0.5 * Math.sin(this.animTime * 3.6);
+        vis.mat.emissive.setHex(0x18c058).multiplyScalar(0.12 + wave * 0.16);
+      } else {
+        vis.mat.emissive.setHex(0x000000);
+      }
       return;
     }
+
+    const mid =
+      activeKind === 'path_green'
+        ? this.scratchMint
+        : activeKind === 'path_yellow'
+        ? this.scratchPaleGold
+        : this.scratchLavender;
+    const low =
+      activeKind === 'path_green'
+        ? this.scratchEmerald
+        : activeKind === 'path_yellow'
+        ? this.scratchAmber
+        : this.scratchRoyalBlue;
 
     const f = Math.min(1, flashTimer);
     if (f >= 0.65) {
       const t = (f - 0.65) / 0.35;
-      this.scratchColor.copy(this.scratchLavender).lerp(this.scratchWhite, t);
+      this.scratchColor.copy(mid).lerp(this.scratchWhite, t);
     } else if (f >= 0.28) {
       const t = (f - 0.28) / 0.37;
-      this.scratchColor.copy(this.scratchRoyalBlue).lerp(this.scratchLavender, t);
+      this.scratchColor.copy(low).lerp(mid, t);
     } else {
       const t = f / 0.28;
-      this.scratchColor.setHex(vis.baseColor).lerp(this.scratchRoyalBlue, t);
+      this.scratchColor.setHex(activeBaseColor).lerp(low, t);
     }
     vis.mat.color.copy(this.scratchColor);
+    vis.mat.emissive.copy(low).multiplyScalar(f * 0.42);
   }
 
   private syncTilesWithEngine(engine: SnakeEngine): void {
@@ -865,6 +949,8 @@ export class SceneRenderer {
           vis.mat.dispose();
           if (vis.obstacleMesh) this.tileGroup.remove(vis.obstacleMesh);
           if (vis.crystalMesh) this.tileGroup.remove(vis.crystalMesh);
+          if (vis.bottomObstacleMesh) this.tileGroup.remove(vis.bottomObstacleMesh);
+          if (vis.bottomCrystalMesh) this.tileGroup.remove(vis.bottomCrystalMesh);
           if (vis.bridgeLine) this.tileGroup.remove(vis.bridgeLine);
           this.tileGroup.remove(vis.wireframeLine);
           this.tileVisuals.delete(k);
@@ -879,6 +965,8 @@ export class SceneRenderer {
         vis.mat.dispose();
         if (vis.obstacleMesh) this.tileGroup.remove(vis.obstacleMesh);
         if (vis.crystalMesh) this.tileGroup.remove(vis.crystalMesh);
+        if (vis.bottomObstacleMesh) this.tileGroup.remove(vis.bottomObstacleMesh);
+        if (vis.bottomCrystalMesh) this.tileGroup.remove(vis.bottomCrystalMesh);
         if (vis.bridgeLine) this.tileGroup.remove(vis.bridgeLine);
         this.tileGroup.remove(vis.wireframeLine);
         this.tileVisuals.delete(k);
@@ -912,6 +1000,7 @@ export class SceneRenderer {
 
       if (!vis) {
         const baseColor = this.getTileBaseColor(tile);
+        const bottomBaseColor = this.getTileBaseColor(tile, tile.bottomKind ?? tile.kind);
         const mat = new THREE.MeshLambertMaterial({
           color: baseColor,
           vertexColors: true,
@@ -942,10 +1031,31 @@ export class SceneRenderer {
           const useSilver = (Math.abs(tile.q + tile.r) & 1) === 1;
           crystalMesh = new THREE.Mesh(
             this.crystalGeo,
-            useSilver ? this.crystalMatSilver : this.crystalMatBlue
+            this.getCrystalMaterial(tile.kind, useSilver)
           );
           crystalMesh.position.set(pos.x, tile.elevation + 0.04, pos.z);
           this.tileGroup.add(crystalMesh);
+        }
+
+        // Mirrored flipside obstacles & crystals hanging downward (-Y)
+        let bottomObstacleMesh: THREE.Mesh | undefined;
+        if (tile.bottomHasObstacle) {
+          bottomObstacleMesh = new THREE.Mesh(this.obstacleGeo, this.obstacleMat);
+          bottomObstacleMesh.scale.set(1, -1, 1);
+          bottomObstacleMesh.position.set(pos.x, tile.elevation - 0.09, pos.z);
+          this.tileGroup.add(bottomObstacleMesh);
+        }
+
+        let bottomCrystalMesh: THREE.Mesh | undefined;
+        if (tile.bottomCrystalActive) {
+          const useSilver = (Math.abs(tile.q - tile.r) & 1) === 1;
+          bottomCrystalMesh = new THREE.Mesh(
+            this.crystalGeo,
+            this.getCrystalMaterial(tile.bottomKind ?? tile.kind, useSilver)
+          );
+          bottomCrystalMesh.scale.set(1, -1, 1);
+          bottomCrystalMesh.position.set(pos.x, tile.elevation - 0.13, pos.z);
+          this.tileGroup.add(bottomCrystalMesh);
         }
 
         const wireframeLine = new THREE.LineLoop(
@@ -961,9 +1071,12 @@ export class SceneRenderer {
           mat,
           obstacleMesh,
           crystalMesh,
+          bottomObstacleMesh,
+          bottomCrystalMesh,
           bridgeLine,
           wireframeLine,
           baseColor,
+          bottomBaseColor,
           roomIndex: tile.roomIndex,
           kind: tile.kind
         };
@@ -971,30 +1084,53 @@ export class SceneRenderer {
       }
 
       const inWireframeTransition = tile.roomIndex === this.clearedRoomWireframeIndex;
+      const isTop = engine.surfaceSide === 1;
 
       if (inWireframeTransition) {
         vis.mesh.visible = false;
         if (vis.obstacleMesh) vis.obstacleMesh.visible = false;
         if (vis.crystalMesh) vis.crystalMesh.visible = false;
+        if (vis.bottomObstacleMesh) vis.bottomObstacleMesh.visible = false;
+        if (vis.bottomCrystalMesh) vis.bottomCrystalMesh.visible = false;
         if (vis.bridgeLine) vis.bridgeLine.visible = false;
         vis.wireframeLine.visible = tile.kind !== 'bridge' || tile.tileUnlocked;
         vis.wireframeLine.position.set(pos.x, tile.elevation + 0.02, pos.z);
       } else {
-        vis.wireframeLine.visible = false;
+        const activeKind = isTop ? tile.kind : (tile.bottomKind ?? tile.kind);
+        const activeCrystal = isTop ? tile.crystalActive : Boolean(tile.bottomCrystalActive);
+        // Subtle persistent colored outline on active path tiles & letter_pad
+        const showColoredRim =
+          (activeCrystal && activeKind.startsWith('path_')) || (isTop && tile.kind === 'letter_pad');
+        vis.wireframeLine.visible = showColoredRim;
+        if (showColoredRim) {
+          vis.wireframeLine.position.set(pos.x, tile.elevation + (isTop ? 0.015 : -0.105), pos.z);
+        }
         if (tile.kind === 'bridge') {
           vis.mesh.visible = false;
           if (vis.bridgeLine) {
             vis.bridgeLine.visible = tile.tileUnlocked;
-            vis.bridgeLine.position.set(pos.x, tile.elevation + 0.01, pos.z);
+            vis.bridgeLine.position.set(pos.x, tile.elevation + (isTop ? 0.01 : -0.1), pos.z);
           }
         } else {
-          vis.mesh.visible = !tile.hasObstacle;
+          const activeObs = isTop ? tile.hasObstacle : Boolean(tile.bottomHasObstacle);
+          vis.mesh.visible = true;
           if (vis.obstacleMesh) {
             vis.obstacleMesh.visible = tile.hasObstacle;
             vis.obstacleMesh.position.set(pos.x, tile.elevation, pos.z);
           }
-          if (!tile.hasObstacle) {
-            this.applyTileFlashColor(vis, tile.flashTimer);
+          if (vis.bottomObstacleMesh) {
+            vis.bottomObstacleMesh.visible = Boolean(tile.bottomHasObstacle);
+            vis.bottomObstacleMesh.position.set(pos.x, tile.elevation - 0.09, pos.z);
+          }
+          if (!activeObs) {
+            this.applyTileFlashColor(
+              vis,
+              isTop ? tile.flashTimer : (tile.bottomFlashTimer ?? 0),
+              isTop ? vis.baseColor : vis.bottomBaseColor,
+              activeKind,
+              activeCrystal,
+              tile.r
+            );
           }
         }
 
@@ -1004,6 +1140,15 @@ export class SceneRenderer {
             vis.crystalMesh.rotation.y = this.animTime * 2.2 + tile.r * 0.4;
             vis.crystalMesh.position.y =
               tile.elevation + 0.05 + Math.sin(this.animTime * 4 + tile.q) * 0.03;
+          }
+        }
+
+        if (vis.bottomCrystalMesh) {
+          vis.bottomCrystalMesh.visible = Boolean(tile.bottomCrystalActive);
+          if (tile.bottomCrystalActive) {
+            vis.bottomCrystalMesh.rotation.y = -(this.animTime * 2.2 + tile.r * 0.4);
+            vis.bottomCrystalMesh.position.y =
+              tile.elevation - 0.14 - Math.sin(this.animTime * 4 + tile.q) * 0.03;
           }
         }
       }
@@ -1068,13 +1213,15 @@ export class SceneRenderer {
 
     this.syncTilesWithEngine(engine);
 
-    // Position snake head & seamless articulated ribbon segments draped over elevation
+    // Position snake head & seamless articulated ribbon segments draped over elevation & active face
+    const side = engine.surfaceSide;
     this.headMesh.position.set(
       engine.headWorld.x,
-      engine.headElevation + 0.02,
+      engine.headElevation + (side === 1 ? 0.02 : -0.11),
       engine.headWorld.z
     );
     this.headMesh.rotation.y = -engine.headWorld.yaw;
+    this.headMesh.scale.set(1, side, 1);
     this.shieldAuraMesh.visible = engine.shieldActive;
     if (engine.shieldActive) {
       this.shieldAuraMesh.rotation.y = this.animTime * 3.0;
@@ -1090,14 +1237,15 @@ export class SceneRenderer {
           i,
           engine.snakeLength,
           crossSections[i],
-          crossSections[i + 1]
+          crossSections[i + 1],
+          side
         );
       } else {
         seg.group.visible = false;
       }
     }
 
-    // Active tile white wireframe outlines beneath snake (6-tile pool synced with elevation)
+    // Active tile white wireframe outlines beneath snake (6-tile pool synced with elevation & active face)
     for (let i = 0; i < this.activeOutlinePool.length; i++) {
       const loop = this.activeOutlinePool[i];
       const key = engine.activeTileKeys[i];
@@ -1105,7 +1253,7 @@ export class SceneRenderer {
         const tile = engine.tiles.get(key);
         if (tile) {
           const p = hexToWorld(tile.q, tile.r);
-          loop.position.set(p.x, tile.elevation + 0.03, p.z);
+          loop.position.set(p.x, tile.elevation + (side === 1 ? 0.03 : -0.12), p.z);
           loop.visible = true;
           continue;
         }
@@ -1179,17 +1327,30 @@ export class SceneRenderer {
       p.mesh.scale.setScalar(Math.max(0.1, p.life / p.maxLife));
     }
 
-    // Trailing chase camera smoothly tracking terrain elevation
+    // Trailing chase camera smoothly tracking terrain elevation, C-key camera modes & 180° edge flip
     this.cameraYaw = lerpAngle(
       this.cameraYaw,
       engine.headWorld.yaw,
       1 - Math.exp(-4.6 * Math.max(dt, 0.001))
     );
+    const targetFlip = engine.surfaceSide === 1 ? 0 : Math.PI;
+    this.flipAngle += (targetFlip - this.flipAngle) * (1 - Math.exp(-8.5 * Math.max(dt, 0.001)));
 
-    const backDist = 5.1;
-    const camHeight = 3.7;
+    const backDist = engine.cameraMode === 'close' ? 3.8 : engine.cameraMode === 'high' ? 6.2 : 4.8;
+    const camHeightBase = engine.cameraMode === 'close' ? 2.4 : engine.cameraMode === 'high' ? 5.1 : 3.25;
+    const lookAhead = engine.cameraMode === 'close' ? 2.4 : engine.cameraMode === 'high' ? 2.6 : 2.85;
+
     const fwdX = Math.sin(this.cameraYaw);
     const fwdZ = -Math.cos(this.cameraYaw);
+    const rightX = -fwdZ;
+    const rightZ = fwdX;
+
+    // Smoothly roll camera up-vector around forward axis during edge flip
+    this.camera.up.set(
+      rightX * Math.sin(this.flipAngle),
+      Math.cos(this.flipAngle),
+      rightZ * Math.sin(this.flipAngle)
+    ).normalize();
 
     let shakeX = 0;
     let shakeY = 0;
@@ -1198,15 +1359,17 @@ export class SceneRenderer {
       shakeY = (Math.random() - 0.5) * 0.28 * engine.screenShake;
     }
 
+    const camVert = Math.cos(this.flipAngle) * camHeightBase;
+    const camSideSwing = Math.sin(this.flipAngle) * 1.4;
     this.camera.position.set(
-      engine.headWorld.x - fwdX * backDist + shakeX,
-      engine.headElevation + camHeight + shakeY,
-      engine.headWorld.z - fwdZ * backDist
+      engine.headWorld.x - fwdX * backDist + rightX * camSideSwing + shakeX,
+      engine.headElevation + camVert + shakeY,
+      engine.headWorld.z - fwdZ * backDist + rightZ * camSideSwing
     );
     this.camera.lookAt(
-      engine.headWorld.x + fwdX * 2.35,
-      engine.headElevation + 0.18,
-      engine.headWorld.z + fwdZ * 2.35
+      engine.headWorld.x + fwdX * lookAhead,
+      engine.headElevation + Math.cos(this.flipAngle) * 0.16,
+      engine.headWorld.z + fwdZ * lookAhead
     );
 
     if (this.renderer && !this.contextLost) {

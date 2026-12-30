@@ -40,6 +40,10 @@ export interface RoomTile {
   pathId: number;
   flashTimer: number;
   tileUnlocked: boolean;
+  bottomKind?: TileKind;
+  bottomHasObstacle?: boolean;
+  bottomCrystalActive?: boolean;
+  bottomFlashTimer?: number;
 }
 
 export type SnakeLetter = 'S' | 'N' | 'A' | 'K' | 'E';
@@ -109,6 +113,7 @@ export interface HudSnapshot {
   selectedStartRoomName: string;
   menuSubscreen: MenuSubscreen;
   objectiveBearing: number;
+  surfaceSide: 1 | -1;
 }
 
 export interface PlayablesBridge {

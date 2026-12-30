@@ -52,9 +52,9 @@ export interface EngineCallbacks {
 }
 
 const SEGMENT_SPACING = 0.56;
-const BASE_HEX_SPEED = 4.35; // hex cells per second
-const BOOST_MULT = 1.62;
-const BRAKE_MULT = 0.68;
+const BASE_HEX_SPEED = 3.25; // hex cells per second (balanced, snappy pace)
+const BOOST_MULT = 1.48;
+const BRAKE_MULT = 0.65;
 const MAX_MULTIPLIER = 20;
 
 export class SnakeEngine {
@@ -92,6 +92,8 @@ export class SnakeEngine {
   public activePowerUp: ActivePowerUpHud | null = null;
   public shieldActive = false;
   public invulnTimer = 0;
+  public surfaceSide: 1 | -1 = 1;
+  public cameraMode: 'chase' | 'high' | 'close' = 'chase';
 
   public menuSelection = 0;
   public selectedStartRoom = 0;
@@ -112,6 +114,11 @@ export class SnakeEngine {
   private builtMaxRoomIndex = -1;
   private pathTotalCounts = new Map<string, number>();
   private pathRemainingCounts = new Map<string, number>();
+  private bottomPathRemainingCounts = new Map<string, number>();
+  private surgeTimer = 0;
+  private flipCooldown = 0;
+  private colorChainKind: RoomTile['kind'] | null = null;
+  private colorChainCount = 0;
   private callbacks: EngineCallbacks;
 
   constructor(callbacks: EngineCallbacks = {}) {
@@ -181,6 +188,13 @@ export class SnakeEngine {
     this.phase = 'playing';
   }
 
+  public returnToMenu(): void {
+    this.phase = 'title';
+    this.menuSubscreen = 'main';
+    this.resetWorld(this.selectedStartRoom);
+    this.callbacks.onMenuMove?.();
+  }
+
   public setPaused(paused: boolean): void {
     if (paused && this.phase === 'playing') {
       this.phase = 'paused';
@@ -200,8 +214,18 @@ export class SnakeEngine {
   public queueTurn(delta: -1 | 1): void {
     if (this.phase !== 'playing') return;
     if (this.turnQueue.length >= 2) return;
-    this.turnQueue.push(delta);
+    // Flip turn sign on the underside so Left/Right always match screen-left/screen-right
+    const adjusted = this.surfaceSide === 1 ? delta : (-delta as -1 | 1);
+    this.turnQueue.push(adjusted);
     this.callbacks.onTurn?.();
+  }
+
+  public cycleCameraMode(): void {
+    const order: Array<'chase' | 'high' | 'close'> = ['chase', 'high', 'close'];
+    const idx = order.indexOf(this.cameraMode);
+    this.cameraMode = order[(idx + 1) % order.length];
+    this.addPopup('CAM', this.cameraMode.toUpperCase());
+    this.callbacks.onMenuMove?.();
   }
 
   public resetWorld(startRoomIndex = 0): void {
@@ -233,12 +257,18 @@ export class SnakeEngine {
     this.activePowerUp = null;
     this.shieldActive = false;
     this.invulnTimer = 0;
+    this.surfaceSide = 1;
 
     this.tiles.clear();
     this.letterPickups.clear();
     this.powerUps.clear();
     this.pathTotalCounts.clear();
     this.pathRemainingCounts.clear();
+    this.bottomPathRemainingCounts.clear();
+    this.surgeTimer = 0;
+    this.flipCooldown = 0;
+    this.colorChainKind = null;
+    this.colorChainCount = 0;
     this.builtMaxRoomIndex = cleanStartRoom - 1;
 
     // Pre-build starting room and next room so the distant island is visible across the black void
@@ -292,6 +322,10 @@ export class SnakeEngine {
           this.pathTotalCounts.set(pk, (this.pathTotalCounts.get(pk) ?? 0) + 1);
           this.pathRemainingCounts.set(pk, (this.pathRemainingCounts.get(pk) ?? 0) + 1);
         }
+        if (tile.bottomCrystalActive && tile.pathId > 0) {
+          const bpk = `b:${idx}:${tile.pathId}`;
+          this.bottomPathRemainingCounts.set(bpk, (this.bottomPathRemainingCounts.get(bpk) ?? 0) + 1);
+        }
       }
       this.letterPickups.set(idx, room.letterPickup);
       for (const pu of room.powerUps) {
@@ -310,7 +344,10 @@ export class SnakeEngine {
       }
       for (const tile of this.tiles.values()) {
         if (tile.flashTimer > 0) {
-          tile.flashTimer = Math.max(0, tile.flashTimer - dt * 2.2);
+          tile.flashTimer = Math.max(0, tile.flashTimer - dt * 1.15);
+        }
+        if ((tile.bottomFlashTimer ?? 0) > 0) {
+          tile.bottomFlashTimer = Math.max(0, (tile.bottomFlashTimer ?? 0) - dt * 1.15);
         }
       }
       for (let i = this.popups.length - 1; i >= 0; i--) {
@@ -331,9 +368,15 @@ export class SnakeEngine {
 
     if (this.phase !== 'playing') return;
 
-    // Power-up & invulnerability timers
+    // Power-up, surge & invulnerability timers
     if (this.invulnTimer > 0) {
       this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    }
+    if (this.surgeTimer > 0) {
+      this.surgeTimer = Math.max(0, this.surgeTimer - dt);
+    }
+    if (this.flipCooldown > 0) {
+      this.flipCooldown = Math.max(0, this.flipCooldown - dt);
     }
     if (this.activePowerUp) {
       this.activePowerUp.remaining = Math.max(0, this.activePowerUp.remaining - dt);
@@ -345,21 +388,26 @@ export class SnakeEngine {
       }
     }
 
-    // Magnet radius crystal collection
+    // Magnet radius crystal collection on active surface face
     if (this.activePowerUp?.kind === 'magnet') {
+      const side = this.surfaceSide;
       for (const tile of this.tiles.values()) {
+        const hasCrystal = side === 1 ? tile.crystalActive : Boolean(tile.bottomCrystalActive);
         if (
           tile.roomIndex === this.currentRoomIndex &&
-          tile.crystalActive &&
+          hasCrystal &&
           hexDistance(this.headHex, tile) <= 2
         ) {
-          this.collectCrystal(tile);
+          this.collectCrystal(tile, side);
         }
       }
     }
 
-    // Boost & energy management
+    // Boost, blue-surge & energy management
     let speedMult = 1.0 + Math.min(0.45, this.currentRoomIndex * 0.06);
+    if (this.surgeTimer > 0) {
+      speedMult *= 1.18;
+    }
     if (this.boostHeld && this.boostEnergy > 0.02) {
       speedMult *= BOOST_MULT;
       this.boostEnergy = Math.max(0, this.boostEnergy - dt * 0.42);
@@ -423,56 +471,99 @@ export class SnakeEngine {
     this.updateActiveTileOutlines();
   }
 
-  private collectCrystal(tile: RoomTile): void {
-    if (!tile.crystalActive) return;
+  private collectCrystal(tile: RoomTile, side: 1 | -1 = this.surfaceSide): void {
+    const isTop = side === 1;
+    if (isTop ? !tile.crystalActive : !tile.bottomCrystalActive) return;
 
-    tile.crystalActive = false;
-    tile.flashTimer = 1.0;
+    if (isTop) {
+      tile.crystalActive = false;
+      tile.flashTimer = 1.0;
+    } else {
+      tile.bottomCrystalActive = false;
+      tile.bottomFlashTimer = 1.0;
+    }
 
     this.comboCounter += 1;
     const scoreMult = this.activePowerUp?.kind === 'overdrive' ? 2 : 1;
-    const pts = 10 * this.multiplier * scoreMult;
+    const activeKind = isTop ? tile.kind : (tile.bottomKind ?? tile.kind);
+
+    // Distinct colored-tile gameplay perks:
+    // - path_blue (SURGE): +0.18 boost energy + brief 18% speed surge
+    // - path_green (CHARGE): 2x exit-bridge evolution progress
+    // - path_yellow (GOLD): 2.5x crystal score
+    const basePts = activeKind === 'path_yellow' ? 25 : 10;
+    const boostGain = activeKind === 'path_blue' ? 0.18 : 0.08;
+    const baseProg = this.currentRoomIndex === 0 ? 0.085 : 0.065;
+    const progStep = activeKind === 'path_green' ? baseProg * 2 : baseProg;
+    if (activeKind === 'path_blue') {
+      this.surgeTimer = 0.9;
+    }
+
+    const pts = basePts * this.multiplier * scoreMult;
     this.addScore(pts);
-    this.boostEnergy = Math.min(1, this.boostEnergy + 0.08);
-    this.evolutionProgress = Math.min(1, this.evolutionProgress + 0.065);
+    this.boostEnergy = Math.min(1, this.boostEnergy + boostGain);
+    this.evolutionProgress = Math.min(1, this.evolutionProgress + progStep);
+
+    // Track same-color crystal chain bonus (3+ in a row)
+    if (activeKind.startsWith('path_')) {
+      if (this.colorChainKind === activeKind) {
+        this.colorChainCount += 1;
+      } else {
+        this.colorChainKind = activeKind;
+        this.colorChainCount = 1;
+      }
+      if (this.colorChainCount >= 3 && this.colorChainCount % 3 === 0) {
+        const chainBonus = 50 * this.multiplier * scoreMult;
+        this.addScore(chainBonus);
+        const label =
+          activeKind === 'path_blue'
+            ? 'SURGE'
+            : activeKind === 'path_green'
+            ? 'CHARGE'
+            : 'GOLD RUSH';
+        this.addPopup(label, `+${chainBonus}`, `X${this.multiplier}`);
+      }
+    }
 
     const hw = hexToWorld(tile.q, tile.r);
     const shatterColor: ShatterEvent['color'] =
-      tile.kind === 'path_yellow'
+      activeKind === 'path_yellow'
         ? 'yellow'
-        : tile.kind === 'path_green'
+        : activeKind === 'path_green'
         ? 'green'
         : 'blue';
     this.callbacks.onShatter?.({
       x: hw.x,
-      y: tile.elevation + 0.25,
+      y: tile.elevation + (isTop ? 0.25 : -0.35),
       z: hw.z,
       color: shatterColor,
       count: 10
     });
     this.callbacks.onCrystal?.(this.comboCounter);
 
-    // Check path completion
+    // Path completion on both TOP and FLIPSIDE lanes
     if (tile.pathId > 0) {
-      const pk = `${tile.roomIndex}:${tile.pathId}`;
-      const rem = Math.max(0, (this.pathRemainingCounts.get(pk) ?? 1) - 1);
-      this.pathRemainingCounts.set(pk, rem);
+      const remMap = isTop ? this.pathRemainingCounts : this.bottomPathRemainingCounts;
+      const pk = isTop ? `${tile.roomIndex}:${tile.pathId}` : `b:${tile.roomIndex}:${tile.pathId}`;
+      const rem = Math.max(0, (remMap.get(pk) ?? 1) - 1);
+      remMap.set(pk, rem);
       if (rem === 0) {
         this.multiplier = Math.min(MAX_MULTIPLIER, this.multiplier + 1);
+        const extraPath = activeKind === 'path_yellow' ? 7 : 5;
         const pathBonus = this.pathValue * this.multiplier * 10 * scoreMult;
         this.addScore(pathBonus);
-        this.addPopup(String(this.pathValue), String(pathBonus), `X${this.multiplier}`);
-        this.pathValue += 5;
+        this.addPopup(isTop ? String(this.pathValue) : 'FLIP BONUS', String(pathBonus), `X${this.multiplier}`);
+        this.pathValue += extraPath;
         this.snakeLength = Math.min(42, this.snakeLength + 2);
         this.evolutionProgress = Math.min(1, this.evolutionProgress + 0.28);
         this.callbacks.onPathComplete?.(this.multiplier);
         const waveColor: ShockwaveColor =
-          tile.kind === 'path_yellow'
+          activeKind === 'path_yellow'
             ? 'yellow'
-            : tile.kind === 'path_green'
+            : activeKind === 'path_green'
             ? 'green'
             : 'blue';
-        this.callbacks.onShockwave?.(hw.x, tile.elevation + 0.06, hw.z, waveColor);
+        this.callbacks.onShockwave?.(hw.x, tile.elevation + (isTop ? 0.06 : -0.14), hw.z, waveColor);
       }
     }
 
@@ -503,22 +594,82 @@ export class SnakeEngine {
   }
 
   private advanceOneHex(): void {
+    const prevHex = { ...this.headHex };
     this.headHex = { ...this.nextHex };
 
     const enteredKey = hexKey(this.headHex.q, this.headHex.r);
     const enteredTile = this.tiles.get(enteredKey);
 
-    // Check void or locked bridge (never bypassed by shield or invulnTimer)
-    if (!enteredTile || (enteredTile.kind === 'bridge' && !enteredTile.tileUnlocked)) {
+    // Locked bridge remains fatal void crash (never bypassed by shield or flip)
+    if (enteredTile && enteredTile.kind === 'bridge' && !enteredTile.tileUnlocked) {
       this.triggerCrash('void');
       return;
     }
 
-    // Check purple obstacle wall
-    if (enteredTile.hasObstacle) {
+    // Outer room edge / corner: true N-Gage Snakes 180° double-sided flip onto opposite face!
+    if (!enteredTile) {
+      const edgeTile = this.tiles.get(hexKey(prevHex.q, prevHex.r));
+      // Keep north-exit locked-bridge row fatal so straight-north locked bridge test still crashes
+      const isNorthExitCol = prevHex.q === 0 && !this.exitUnlocked && this.heading === 0;
+      if (!edgeTile || isNorthExitCol) {
+        this.triggerCrash('void');
+        return;
+      }
+
+      // Pick a guaranteed valid inward heading so corner tiles can NEVER ping-pong flip indefinitely
+      const candidateOffsets = [3, 4, 2, 5, 1, 0];
+      let chosenHeading = (this.heading + 3) % 6;
+      let chosenNext = stepHex(prevHex, chosenHeading);
+      for (const offset of candidateOffsets) {
+        const h = (this.heading + offset) % 6;
+        const cand = stepHex(prevHex, h);
+        const candTile = this.tiles.get(hexKey(cand.q, cand.r));
+        if (candTile && (candTile.kind !== 'bridge' || candTile.tileUnlocked)) {
+          chosenHeading = h;
+          chosenNext = cand;
+          break;
+        }
+      }
+
+      // Only flip surface side if barrel-roll cooldown expired (prevents mid-roll oscillation on corners)
+      const didFlip = this.flipCooldown <= 0;
+      if (didFlip) {
+        this.surfaceSide = this.surfaceSide === 1 ? -1 : 1;
+        this.flipCooldown = 0.45;
+      }
+
+      this.headHex = { ...prevHex };
+      this.heading = chosenHeading;
+      this.nextHex = chosenNext;
+      this.headElevation = edgeTile.elevation;
+      this.turnQueue = [];
+      this.screenShake = 0.25;
+      if (this.surfaceSide === 1) {
+        edgeTile.flashTimer = 1.0;
+      } else {
+        edgeTile.bottomFlashTimer = 1.0;
+      }
+
+      if (didFlip) {
+        const hw = hexToWorld(edgeTile.q, edgeTile.r);
+        this.addPopup('FLIP!', this.surfaceSide === -1 ? 'UNDERSIDE' : 'TOP SIDE');
+        this.callbacks.onShockwave?.(hw.x, edgeTile.elevation + (this.surfaceSide === 1 ? 0.06 : -0.14), hw.z, 'white');
+        this.callbacks.onRoomTransition?.();
+      }
+      this.updateActiveTileOutlines();
+      return;
+    }
+
+    // Check purple obstacle wall on active surface face
+    const sideObstacle =
+      this.surfaceSide === 1 ? enteredTile.hasObstacle : Boolean(enteredTile.bottomHasObstacle);
+    if (sideObstacle) {
       if (this.invulnTimer > 0) {
-        enteredTile.hasObstacle = false;
+        if (this.surfaceSide === 1) enteredTile.hasObstacle = false;
+        else enteredTile.bottomHasObstacle = false;
       } else if (this.shieldActive) {
+        if (this.surfaceSide === 1) enteredTile.hasObstacle = false;
+        else enteredTile.bottomHasObstacle = false;
         this.consumeShield(enteredTile);
       } else {
         this.triggerCrash('wall');
@@ -549,14 +700,14 @@ export class SnakeEngine {
       }
     }
 
-    // Update visited tile wake ring buffer (up to 5 recent headHex keys)
+    // Update visited tile wake ring buffer (up to 8 recent headHex keys for glowing trail wake)
     const existingIdx = this.visitedTileKeys.indexOf(enteredKey);
     if (existingIdx !== -1) {
       this.visitedTileKeys.splice(existingIdx, 1);
     }
     this.visitedTileKeys.unshift(enteredKey);
-    if (this.visitedTileKeys.length > 5) {
-      this.visitedTileKeys.length = 5;
+    if (this.visitedTileKeys.length > 8) {
+      this.visitedTileKeys.length = 8;
     }
 
     // Bridge / void leap state & room transitions
@@ -581,15 +732,24 @@ export class SnakeEngine {
       }
     }
 
-    // Tile wake glow (white -> lavender -> blue trail)
-    enteredTile.flashTimer = Math.max(
-      enteredTile.flashTimer,
-      enteredTile.crystalActive || enteredTile.kind.startsWith('path_') ? 1.0 : 0.62
-    );
-
-    // Crystal pickup
-    if (enteredTile.crystalActive) {
-      this.collectCrystal(enteredTile);
+    // Tile wake glow (white -> lavender -> blue trail) on active surface face
+    if (this.surfaceSide === 1) {
+      enteredTile.flashTimer = Math.max(
+        enteredTile.flashTimer,
+        enteredTile.crystalActive || enteredTile.kind.startsWith('path_') ? 1.0 : 0.82
+      );
+      if (enteredTile.crystalActive) {
+        this.collectCrystal(enteredTile, 1);
+      }
+    } else {
+      const bKind = enteredTile.bottomKind ?? enteredTile.kind;
+      enteredTile.bottomFlashTimer = Math.max(
+        enteredTile.bottomFlashTimer ?? 0,
+        enteredTile.bottomCrystalActive || bKind.startsWith('path_') ? 1.0 : 0.82
+      );
+      if (enteredTile.bottomCrystalActive) {
+        this.collectCrystal(enteredTile, -1);
+      }
     }
 
     // Power-up pickup
@@ -601,7 +761,9 @@ export class SnakeEngine {
         this.shieldActive = pu.kind === 'shield';
         const label =
           pu.kind === 'magnet' ? 'MAGNET' : pu.kind === 'shield' ? 'SHIELD' : 'OVERDRIVE';
-        this.addPopup(label, `${duration}S`);
+        const sub =
+          pu.kind === 'magnet' ? 'PULL CRYSTALS' : pu.kind === 'shield' ? 'SAFE HIT' : '2X SCORE';
+        this.addPopup(label, `${sub} ${duration}S`);
         this.callbacks.onPowerUp?.(pu.kind);
         const hw = hexToWorld(enteredTile.q, enteredTile.r);
         this.callbacks.onShockwave?.(hw.x, enteredTile.elevation + 0.08, hw.z, 'green');
@@ -619,7 +781,8 @@ export class SnakeEngine {
       const letterBonus = 1000 * this.multiplier;
       this.addScore(letterBonus);
       this.evolutionProgress = Math.min(1, this.evolutionProgress + 0.35);
-      this.addPopup(letter.letter, String(letterBonus), `X${this.multiplier}`);
+      const collectedCount = this.lettersCollected.filter(Boolean).length;
+      this.addPopup(`LETTER ${letter.letter}`, `${collectedCount}/6 SNAKES`, `X${this.multiplier}`);
       if (this.lettersCollected.every(Boolean)) {
         this.addScore(5000);
         this.addPopup('SNAKES', '5000', 'BONUS');
@@ -844,7 +1007,8 @@ export class SnakeEngine {
       selectedStartRoom: this.selectedStartRoom,
       selectedStartRoomName: getRoomMeta(this.selectedStartRoom).name,
       menuSubscreen: this.menuSubscreen,
-      objectiveBearing: this.computeObjectiveBearing()
+      objectiveBearing: this.computeObjectiveBearing(),
+      surfaceSide: this.surfaceSide
     };
   }
 

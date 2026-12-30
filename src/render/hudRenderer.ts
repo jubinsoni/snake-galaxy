@@ -813,10 +813,13 @@ const GLYPHS: Record<string, HollowGlyph> = {
   }
 };
 
+export type GameOverHitAction = 'retry' | 'menu';
+
 export class HudRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private titleHitboxes: HitBox<TitleHitAction>[] = [];
+  private gameOverHitboxes: HitBox<GameOverHitAction>[] = [];
   private pauseHitbox: { x: number; y: number; w: number; h: number } | null = null;
 
   constructor(container: HTMLElement) {
@@ -842,6 +845,15 @@ export class HudRenderer {
 
   public hitTestTitleAction(x: number, y: number): TitleHitAction | null {
     for (const box of this.titleHitboxes) {
+      if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) {
+        return box.action;
+      }
+    }
+    return null;
+  }
+
+  public hitTestGameOverAction(x: number, y: number): GameOverHitAction | null {
+    for (const box of this.gameOverHitboxes) {
       if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) {
         return box.action;
       }
@@ -917,6 +929,7 @@ export class HudRenderer {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, width, height);
     this.titleHitboxes = [];
+    this.gameOverHitboxes = [];
     this.pauseHitbox = null;
 
     const minDim = Math.min(width, height);
@@ -959,23 +972,26 @@ export class HudRenderer {
     ctx.strokeRect(barX, barY, barW, barH);
     ctx.restore();
 
-    // 3. Top-Right: Uppercase Multiplier (X1..X20)
+    // 3. Top-Right: Uppercase Multiplier (X1..X20) moved beside score during gameplay
+    const scoreCharW = scoreH * (5 / 7);
+    const scoreTotalW = (scoreStr.length - 1) * scoreCharW * 1.24 + scoreCharW;
+    const multX = Math.min(width - padX - 42, width * 0.5 + scoreTotalW * 0.5 + Math.max(10, Math.round(scoreH * 0.35)));
     this.drawHollowText(
       `X${snap.multiplier}`,
-      width - padX,
-      topY + 2,
+      multX,
+      topY + Math.round((scoreH - multH) * 0.5),
       multH,
-      '#FFFFFF',
+      snap.multiplier > 1 ? '#FFE878' : '#FFFFFF',
       lineW * 0.95,
-      'right',
+      'left',
       0.16
     );
 
-    // 3b. Compact Pause [||] button & Mute badge below X-multiplier during gameplay
+    // 3b. Compact Pause [||] button & Mute badge in top-right corner
     if (snap.phase === 'playing' || snap.phase === 'paused') {
       const btnSize = Math.max(24, Math.min(34, Math.round(minDim * 0.056)));
       const btnX = width - padX - btnSize;
-      const btnY = topY + multH + 12;
+      const btnY = topY + 2;
       this.drawPauseButton(btnX, btnY, btnSize, snap.phase === 'paused');
       this.pauseHitbox = { x: btnX - 6, y: btnY - 6, w: btnSize + 12, h: btnSize + 12 };
 
@@ -984,7 +1000,7 @@ export class HudRenderer {
       }
     } else if (snap.audioMuted) {
       const iconSize = Math.max(20, Math.min(28, Math.round(minDim * 0.05)));
-      this.drawMuteIcon(width - padX - iconSize, topY + multH + 12, iconSize);
+      this.drawMuteIcon(width - padX - iconSize, topY + 2, iconSize);
     }
 
     // 4. Bottom-Left: Circular Sonar / Radar Dial with directional objective blip + Power-Up Icon Box
@@ -1007,34 +1023,36 @@ export class HudRenderer {
     const meterY = height - padX - meterH - 6;
     this.drawBoostMeter(meterX, meterY, meterW, meterH, snap.boostEnergy);
 
-    // 6. Floating Hollow Popups above snake head (center-upper screen)
-    for (const p of snap.popups) {
-      const alpha = Math.max(0.15, 1 - p.age / p.duration);
-      const px = width * 0.5;
-      const py = height * 0.44 + p.screenOffsetY;
-      const stroke = `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
-      const mainH = Math.max(20, Math.round(scoreH * 0.82));
-      this.drawHollowText(p.text, px, py, mainH, stroke, lineW * 0.95, 'center', 0.2);
-      if (p.subText) {
-        this.drawHollowText(p.subText, px, py + mainH + 4, mainH * 0.9, stroke, lineW * 0.9, 'center', 0.2);
+    // 6. Floating Hollow Popups & Banners (only during active gameplay/pause — never bleed behind Game Over)
+    if (snap.phase === 'playing' || snap.phase === 'paused') {
+      for (const p of snap.popups) {
+        const alpha = Math.max(0.15, 1 - p.age / p.duration);
+        const px = width * 0.5;
+        const py = height * 0.44 + p.screenOffsetY;
+        const stroke = `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
+        const mainH = Math.max(20, Math.round(scoreH * 0.82));
+        this.drawHollowText(p.text, px, py, mainH, stroke, lineW * 0.95, 'center', 0.2);
+        if (p.subText) {
+          this.drawHollowText(p.subText, px, py + mainH + 4, mainH * 0.9, stroke, lineW * 0.9, 'center', 0.2);
+        }
+        if (p.multText) {
+          this.drawHollowText(
+            p.multText,
+            px,
+            py + mainH * 1.9 + 8,
+            mainH * 0.85,
+            stroke,
+            lineW * 0.9,
+            'center',
+            0.16
+          );
+        }
       }
-      if (p.multText) {
-        this.drawHollowText(
-          p.multText,
-          px,
-          py + mainH * 1.9 + 8,
-          mainH * 0.85,
-          stroke,
-          lineW * 0.9,
-          'center',
-          0.16
-        );
-      }
-    }
 
-    // 7. S N A K E S Letter Pickup Wireframe Cascade
-    if (snap.snakesBannerTimer > 0) {
-      this.drawSnakesCascade(width, height, snap.activeLetterIndex, snap.snakesBannerTimer);
+      // 7. S N A K E S Letter Pickup Wireframe Cascade
+      if (snap.snakesBannerTimer > 0) {
+        this.drawSnakesCascade(width, height, snap.activeLetterIndex, snap.snakesBannerTimer);
+      }
     }
 
     // 8. Room Clear / Bridge Open guidance
@@ -1059,6 +1077,17 @@ export class HudRenderer {
           barY + barH + 10,
           Math.max(12, Math.round(smallH * 0.82)),
           `rgba(180, 220, 255, ${pulse.toFixed(2)})`,
+          1.2,
+          'center',
+          0.18
+        );
+      } else if (snap.surfaceSide === -1) {
+        this.drawHollowText(
+          'UNDERSIDE',
+          width * 0.5,
+          barY + barH + 10,
+          Math.max(11, Math.round(smallH * 0.78)),
+          '#88E8FF',
           1.2,
           'center',
           0.18
@@ -1138,10 +1167,10 @@ export class HudRenderer {
   ): void {
     const ctx = this.ctx;
     ctx.save();
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.88)';
     ctx.fillRect(0, 0, width, height);
 
-    // Subtle tiled SNAKES watermark pattern matching frame_01 / frame_02
+    // Subtle low-contrast tiled SNAKES watermark pattern matching frame_01 / frame_02
     const wmSize = Math.max(24, Math.round(minDim * 0.08));
     const stepX = wmSize * 5.2;
     const stepY = wmSize * 2.6;
@@ -1150,7 +1179,7 @@ export class HudRenderer {
       for (let col = -1; col * stepX < width + stepX; col++) {
         const wx = col * stepX + offsetX;
         const wy = row * stepY + 12;
-        this.drawHollowText('SNAKES', wx, wy, wmSize, 'rgba(130, 18, 18, 0.34)', 1.4, 'left', 0.16);
+        this.drawHollowText('SNAKES', wx, wy, wmSize, 'rgba(130, 18, 18, 0.16)', 1.2, 'left', 0.16);
       }
     }
 
@@ -1675,7 +1704,7 @@ export class HudRenderer {
   ): void {
     const ctx = this.ctx;
     ctx.save();
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.90)';
     ctx.fillRect(0, 0, width, height);
 
     const titleH = Math.max(24, Math.min(44, Math.round(minDim * 0.078)));
@@ -1713,25 +1742,58 @@ export class HudRenderer {
     this.drawHollowText('FINAL SCORE', width * 0.5, height * 0.47, labelH, '#C0C8D8', 1.2, 'center', 0.16);
     this.drawHollowText(scoreStr, width * 0.5, height * 0.52, digitH, '#FFFFFF', 1.8, 'center', 0.22);
 
-    this.drawHollowText(`BEST ${bestStr}`, width * 0.5, height * 0.64, labelH * 1.15, '#B8C8FF', 1.3, 'center', 0.18);
+    this.drawHollowText(`BEST ${bestStr}`, width * 0.5, height * 0.63, labelH * 1.15, '#B8C8FF', 1.3, 'center', 0.18);
+
+    // Dynamic near-miss / new-best callout
+    const pctLeft = Math.round((1 - Math.min(1, snap.evolutionProgress)) * 100);
+    const callout =
+      snap.score > 0 && snap.score >= snap.highScore
+        ? 'NEW BEST!'
+        : snap.exitUnlocked
+        ? 'EXIT WAS OPEN!'
+        : pctLeft <= 45
+        ? `${pctLeft}% FROM EXIT!`
+        : `MAX MULTIPLIER X${snap.multiplier}`;
+    this.drawHollowText(
+      callout,
+      width * 0.5,
+      height * 0.685,
+      Math.max(11, Math.round(labelH * 0.9)),
+      '#FFE066',
+      1.2,
+      'center',
+      0.14
+    );
 
     // S N A K E S collected status
-    this.drawSnakeLettersRow(width * 0.5, height * 0.72, minDim, snap.lettersCollected);
+    this.drawSnakeLettersRow(width * 0.5, height * 0.735, minDim, snap.lettersCollected);
 
-    // Retry CTA box
-    const cta = 'TAP OR ENTER TO RETRY';
-    const ctaH = Math.max(14, Math.round(titleH * 0.46));
-    const boxW = Math.min(width * 0.86, ctaH * cta.length * 0.9 + 34);
+    // Side-by-side Retry & Menu / Rooms CTAs
+    const ctaH = Math.max(12, Math.round(titleH * 0.38));
+    const btnGap = 14;
+    const totalW = Math.min(width * 0.9, 390);
+    const retryW = Math.round(totalW * 0.56);
+    const menuW = totalW - retryW - btnGap;
     const boxH = ctaH + 20;
-    const boxX = (width - boxW) * 0.5;
-    const boxY = height * 0.81;
+    const startX = (width - totalW) * 0.5;
+    const boxY = height * 0.825;
 
-    ctx.fillStyle = 'rgba(10, 24, 72, 0.85)';
-    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.fillStyle = 'rgba(10, 24, 72, 0.92)';
+    ctx.fillRect(startX, boxY, retryW, boxH);
     ctx.strokeStyle = '#D49414';
     ctx.lineWidth = 2;
-    ctx.strokeRect(boxX, boxY, boxW, boxH);
-    this.drawHollowText(cta, width * 0.5, boxY + 10, ctaH, '#FFFFFF', 1.4, 'center', 0.14);
+    ctx.strokeRect(startX, boxY, retryW, boxH);
+    this.drawHollowText('RETRY (ENTER)', startX + retryW * 0.5, boxY + 10, ctaH, '#FFFFFF', 1.35, 'center', 0.12);
+    this.gameOverHitboxes.push({ x: startX, y: boxY, w: retryW, h: boxH, action: 'retry' });
+
+    const menuX = startX + retryW + btnGap;
+    ctx.fillStyle = 'rgba(18, 22, 48, 0.92)';
+    ctx.fillRect(menuX, boxY, menuW, boxH);
+    ctx.strokeStyle = '#7090D8';
+    ctx.lineWidth = 1.8;
+    ctx.strokeRect(menuX, boxY, menuW, boxH);
+    this.drawHollowText('MENU / ROOMS', menuX + menuW * 0.5, boxY + 10, ctaH, '#B8C8FF', 1.25, 'center', 0.1);
+    this.gameOverHitboxes.push({ x: menuX, y: boxY, w: menuW, h: boxH, action: 'menu' });
 
     ctx.restore();
   }

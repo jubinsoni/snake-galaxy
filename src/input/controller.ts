@@ -6,13 +6,16 @@ export interface InputCallbacks {
   onMenuConfirm: () => boolean;
   onMenuBack: () => boolean;
   onPointerHitTitle?: (x: number, y: number) => boolean;
+  onPointerHitGameOver?: (x: number, y: number) => boolean;
   onPointerHitPause?: (x: number, y: number) => boolean;
+  isGameOverPhase?: () => boolean;
   onTurnLeft: () => void;
   onTurnRight: () => void;
   onBoostChange: (held: boolean) => void;
   onBrakeChange: (held: boolean) => void;
   onStartOrRestart: () => boolean;
   onTogglePause: () => void;
+  onCycleCamera?: () => void;
   onVisibilityPause?: () => void;
   onAnyGesture: () => void;
 }
@@ -85,6 +88,8 @@ export function attachInputController(
       callbacks.onStartOrRestart();
     } else if (key === 'p' || code === 'Escape') {
       callbacks.onTogglePause();
+    } else if (key === 'c') {
+      callbacks.onCycleCamera?.();
     }
   };
 
@@ -112,12 +117,17 @@ export function attachInputController(
       return;
     }
 
-    // Hit-test precedence 2: Title menu pills/arrows before generic start
+    // Hit-test precedence 2: Title menu pills/arrows — never auto-launch on empty background clicks
     if (callbacks.isTitlePhase()) {
-      if (callbacks.onPointerHitTitle?.(localX, localY)) {
+      callbacks.onPointerHitTitle?.(localX, localY);
+      return;
+    }
+
+    // Hit-test precedence 3: Game Over buttons (Retry / Menu)
+    if (callbacks.isGameOverPhase?.()) {
+      if (callbacks.onPointerHitGameOver?.(localX, localY)) {
         return;
       }
-      // Tapping outside specific menu pills on title starts only when on main menu
       callbacks.onStartOrRestart();
       return;
     }

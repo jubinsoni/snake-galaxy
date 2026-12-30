@@ -158,6 +158,7 @@ function bootstrap(): void {
   attachInputController(root, {
     isTitlePhase: () => engine.phase === 'title',
     isPlayingPhase: () => engine.phase === 'playing',
+    isGameOverPhase: () => engine.phase === 'gameover',
     onMenuMove: (delta) => engine.menuMove(delta),
     onMenuAdjust: (delta) => engine.menuAdjust(delta),
     onMenuConfirm: () => {
@@ -170,6 +171,21 @@ function bootstrap(): void {
       return started;
     },
     onMenuBack: () => engine.menuBack(),
+    onPointerHitGameOver: (x, y) => {
+      const action = hudRenderer.hitTestGameOverAction(x, y);
+      if (!action) return false;
+      if (action === 'menu') {
+        engine.returnToMenu();
+        sceneRenderer.resetTransientVisuals();
+        syncAudioGate();
+      } else {
+        lastTimestamp = performance.now();
+        sceneRenderer.resetTransientVisuals();
+        engine.restart();
+        syncAudioGate();
+      }
+      return true;
+    },
     onPointerHitTitle: (x, y) => {
       const action = hudRenderer.hitTestTitleAction(x, y);
       if (!action) return false;
@@ -207,6 +223,7 @@ function bootstrap(): void {
     onBrakeChange: (held) => engine.setBrake(held),
     onStartOrRestart: startOrRestart,
     onTogglePause: toggleUserPause,
+    onCycleCamera: () => engine.cycleCameraMode(),
     onVisibilityPause: () => {
       if (engine.phase === 'playing') {
         engine.setPaused(true);
