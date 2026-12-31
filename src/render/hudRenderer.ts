@@ -1035,31 +1035,26 @@ export class HudRenderer {
       this.muteHitbox = { x: muteX - 6, y: muteY - 6, w: iconSize + 12, h: iconSize + 12 };
     }
 
-    // 4. Bottom-Left: Circular Sonar / Radar Dial + Compact GPS Minimap & Snake Size readout above it
-    const dialRadius = Math.max(20, Math.min(34, Math.round(minDim * 0.056)));
-    const dialX = padX + dialRadius;
-    const dialY = height - padX - dialRadius;
-    this.drawRadarDial(dialX, dialY, dialRadius, snap.radarAngle, snap.objectiveBearing);
-
+    // 4. Bottom-Left: GPS Minimap & Snake Size readout (compass dial removed)
+    const mapSize = Math.max(66, Math.min(96, Math.round(minDim * 0.175)));
+    const mapX = padX;
+    const mapY = height - padX - mapSize - 18;
     if (snap.gps && (snap.phase === 'playing' || snap.phase === 'paused')) {
-      const mapSize = Math.max(62, Math.min(92, Math.round(minDim * 0.165)));
-      const mapX = padX;
-      const mapY = dialY - dialRadius - mapSize - 22;
       this.drawGpsMinimap(mapX, mapY, mapSize, snap.gps);
     }
 
     if (snap.activePowerUp) {
-      const boxSize = Math.round(dialRadius * 1.9);
-      const boxX = dialX + dialRadius + 10;
-      const boxY = dialY - boxSize * 0.5;
+      const boxSize = Math.max(42, Math.min(58, Math.round(minDim * 0.105)));
+      const boxX = mapX + mapSize + 10;
+      const boxY = height - padX - boxSize - 12;
       this.drawPowerUpSlot(boxX, boxY, boxSize, snap.activePowerUp.kind, snap.activePowerUp.remaining, snap.activePowerUp.duration);
     } else if (snap.storedUtility && (snap.phase === 'playing' || snap.phase === 'paused')) {
       const utilLabel =
         snap.storedUtility === 'tunnel' ? 'F/7 TUNNEL' : snap.storedUtility === 'hyperspace' ? 'F/7 WARP' : 'F/7 SHIELD';
       this.drawHollowText(
         utilLabel,
-        dialX + dialRadius + 12,
-        dialY - 6,
+        mapX + mapSize + 12,
+        height - padX - 24,
         Math.max(10, Math.round(smallH * 0.68)),
         '#48E8FF',
         1.1,
@@ -1596,61 +1591,6 @@ export class HudRenderer {
       'left',
       0.1
     );
-    ctx.restore();
-  }
-
-  private drawRadarDial(
-    cx: number,
-    cy: number,
-    r: number,
-    angle: number,
-    objectiveBearing: number
-  ): void {
-    const ctx = this.ctx;
-    ctx.save();
-
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = '#080808';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = '#9E9E9E';
-    ctx.stroke();
-
-    const innerR = r * 0.78;
-    const sweepStart = angle;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.arc(cx, cy, innerR, sweepStart, sweepStart + Math.PI * 1.15);
-    ctx.closePath();
-    ctx.fillStyle = '#A89898';
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.arc(cx, cy, innerR, sweepStart + Math.PI * 1.15, sweepStart + Math.PI * 1.55);
-    ctx.closePath();
-    ctx.fillStyle = '#6A5858';
-    ctx.fill();
-
-    // Directional objective blip (bearing 0 = straight up / -PI/2 in canvas coords)
-    const canvasAngle = objectiveBearing - Math.PI * 0.5;
-    const blipR = r * 0.68;
-    const bx = cx + Math.cos(canvasAngle) * blipR;
-    const by = cy + Math.sin(canvasAngle) * blipR;
-    ctx.beginPath();
-    ctx.arc(bx, by, Math.max(2.5, r * 0.14), 0, Math.PI * 2);
-    ctx.fillStyle = '#48FF68';
-    ctx.fill();
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.2, 0, Math.PI * 2);
-    ctx.fillStyle = '#181818';
-    ctx.fill();
-
     ctx.restore();
   }
 
