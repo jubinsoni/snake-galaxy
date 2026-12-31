@@ -946,9 +946,17 @@ export class HudRenderer {
       return;
     }
 
-    // 1. Top-Left: Combo counter + Path Value below it
+    // 1. Top-Left: Combo counter + Path Value + Countdown Timer + Extra Lives below it
     this.drawHollowText(String(snap.comboCounter), padX, topY + 2, smallH, '#FFFFFF', lineW * 0.9, 'left', 0.18);
     this.drawHollowText(String(snap.pathValue), padX, topY + smallH + 10, smallH, '#FFFFFF', lineW * 0.9, 'left', 0.18);
+    const secs = Math.max(0, Math.ceil(snap.levelTimer));
+    const mm = String(Math.floor(secs / 60)).padStart(2, '0');
+    const ss = String(secs % 60).padStart(2, '0');
+    const timerColor = secs <= 15 ? '#FF5050' : '#88E0FF';
+    this.drawHollowText(`${mm}:${ss}`, padX, topY + smallH * 2 + 18, Math.max(11, Math.round(smallH * 0.78)), timerColor, 1.1, 'left', 0.14);
+    if (snap.lives > 1) {
+      this.drawHollowText(`+${snap.lives - 1}`, padX, topY + smallH * 2.85 + 24, Math.max(10, Math.round(smallH * 0.72)), '#58FF68', 1.1, 'left', 0.12);
+    }
 
     // 2. Top-Center: 6-digit zero-padded Score + blue Evolution Bar directly beneath
     const scoreStr = String(Math.min(999999, Math.max(0, Math.floor(snap.score)))).padStart(6, '0');
@@ -1014,6 +1022,19 @@ export class HudRenderer {
       const boxX = dialX + dialRadius + 10;
       const boxY = dialY - boxSize * 0.5;
       this.drawPowerUpSlot(boxX, boxY, boxSize, snap.activePowerUp.kind, snap.activePowerUp.remaining, snap.activePowerUp.duration);
+    } else if (snap.storedUtility && (snap.phase === 'playing' || snap.phase === 'paused')) {
+      const utilLabel =
+        snap.storedUtility === 'tunnel' ? 'F/7 TUNNEL' : snap.storedUtility === 'hyperspace' ? 'F/7 WARP' : 'F/7 SHIELD';
+      this.drawHollowText(
+        utilLabel,
+        dialX + dialRadius + 12,
+        dialY - 6,
+        Math.max(10, Math.round(smallH * 0.68)),
+        '#48E8FF',
+        1.1,
+        'left',
+        0.1
+      );
     }
 
     // 5. Bottom-Right: Slanted 3D Gold-trimmed 4-segment Blue Boost Meter (amber-red low-energy warning)
@@ -1318,11 +1339,11 @@ export class HudRenderer {
       this.drawHollowText('HOW TO PLAY', width * 0.5, height * 0.22, subH * 1.1, '#88C0FF', 1.5, 'center', 0.16);
 
       const lines = [
-        'LEFT / RIGHT OR SWIPE TO TURN',
-        'UP / SPACE OR BOT-RIGHT TO BOOST',
-        'EAT CRYSTALS TO OPEN EXIT',
-        'COLLECT S N A K E S LETTERS',
-        'MAGNET  SHIELD  OVERDRIVE'
+        'LEFT/RIGHT TURN  SHIFT HARD TURN',
+        'UP/SPACE BOOST   DOWN BRAKE',
+        'F/7 UTILITY   C/3 CAM   Q/R PEEK',
+        'EAT PATHS   SMASH PYRAMIDS',
+        'COLLECT SNAKES / NGAGE LETTERS'
       ];
       let y = height * 0.33;
       const lineStep = Math.max(24, Math.round(height * 0.062));
@@ -1716,6 +1737,8 @@ export class HudRenderer {
         ? 'WALL IMPACT'
         : snap.crashReason === 'self'
         ? 'SELF COLLISION'
+        : snap.crashReason === 'timeout'
+        ? 'TIME UP'
         : 'VOID FALL';
 
     this.drawHollowText('GAME OVER', width * 0.5, height * 0.14, titleH, '#FFFFFF', 1.9, 'center', 0.2);

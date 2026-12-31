@@ -430,31 +430,40 @@ export function buildRoom(roomIndex: number, origin: HexCoord): RoomDefinition {
     archetypeIdx === 0
       ? [
           { dq: -4, dr: 0, kind: 'magnet' },
-          { dq: 3, dr: -2, kind: 'overdrive' }
+          { dq: 3, dr: -2, kind: 'overdrive' },
+          { dq: -3, dr: -3, kind: 'tunnel' },
+          { dq: 2, dr: 1, kind: 'extra_life' }
         ]
       : archetypeIdx === 1
       ? [
           { dq: -3, dr: -1, kind: 'shield' },
-          { dq: 2, dr: 2, kind: 'overdrive' }
+          { dq: 2, dr: 2, kind: 'overdrive' },
+          { dq: -2, dr: -4, kind: 'hyperspace' },
+          { dq: 3, dr: -3, kind: 'tunnel' }
         ]
       : archetypeIdx === 2
       ? [
           { dq: -2, dr: 2, kind: 'magnet' },
-          { dq: 3, dr: -4, kind: 'shield' }
+          { dq: 3, dr: -4, kind: 'shield' },
+          { dq: -3, dr: -2, kind: 'hyperspace' }
         ]
       : archetypeIdx === 3
       ? [
           { dq: -3, dr: -1, kind: 'shield' },
-          { dq: 2, dr: -4, kind: 'overdrive' }
+          { dq: 2, dr: -4, kind: 'overdrive' },
+          { dq: -2, dr: 2, kind: 'tunnel' }
         ]
       : archetypeIdx === 4
       ? [
           { dq: -3, dr: -1, kind: 'magnet' },
-          { dq: 3, dr: -2, kind: 'overdrive' }
+          { dq: 3, dr: -2, kind: 'overdrive' },
+          { dq: -2, dr: 2, kind: 'hyperspace' }
         ]
       : [
           { dq: -2, dr: -4, kind: 'shield' },
-          { dq: 2, dr: -1, kind: 'overdrive' }
+          { dq: 2, dr: -1, kind: 'overdrive' },
+          { dq: -3, dr: 0, kind: 'tunnel' },
+          { dq: 3, dr: -3, kind: 'extra_life' }
         ];
 
   const powerUps: PowerUpPickup[] = [];
@@ -485,11 +494,37 @@ export function buildRoom(roomIndex: number, origin: HexCoord): RoomDefinition {
     collected: false
   };
 
+  // Place Breakable Pyramid Walls & Green/Red Speed Cells (always off q=0 in Room 1)
+  const breakableCoords: Array<[number, number]> = [
+    [-3, 1],
+    [3, -3],
+    [-1, -5]
+  ];
+  for (const [bdq, bdr] of breakableCoords) {
+    if (bdq === 0) continue;
+    const bt = tileMap.get(hexKey(origin.q + bdq, origin.r + bdr));
+    if (bt && bt.kind === 'floor' && !bt.hasObstacle && !bt.crystalActive && !bt.colorOverride) {
+      bt.hasBreakableWall = true;
+    }
+  }
+  const speedCoords: Array<[number, number, 'fast' | 'slow']> = [
+    [-1, 0, 'fast'],
+    [1, -1, 'slow']
+  ];
+  for (const [sdq, sdr, mode] of speedCoords) {
+    if (sdq === 0) continue;
+    const st = tileMap.get(hexKey(origin.q + sdq, origin.r + sdr));
+    if (st && st.kind === 'floor' && !st.hasObstacle && !st.hasBreakableWall && !st.crystalActive) {
+      st.speedCell = mode;
+    }
+  }
+
   // Populate equivalent mirrored flipside map (underside crystals, power paths, and pillars)
   for (const tile of tileMap.values()) {
     if (tile.kind === 'bridge') {
       tile.bottomKind = 'bridge';
       tile.bottomHasObstacle = false;
+      tile.bottomHasBreakableWall = false;
       tile.bottomCrystalActive = false;
       tile.bottomFlashTimer = 0;
       continue;
@@ -511,6 +546,9 @@ export function buildRoom(roomIndex: number, origin: HexCoord): RoomDefinition {
       !tileMap.has(hexKey(tile.q - 1, tile.r + 1));
     const safeEdge = isOuterEdge || (dq === 0 && dr >= -4 && dr <= 4);
     tile.bottomHasObstacle = safeEdge ? false : src.hasObstacle && !src.crystalActive;
+    tile.bottomHasBreakableWall = safeEdge
+      ? false
+      : Boolean(src.hasBreakableWall) && !src.crystalActive && !tile.bottomHasObstacle;
     tile.bottomFlashTimer = 0;
   }
 

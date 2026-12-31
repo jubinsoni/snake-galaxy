@@ -9,13 +9,15 @@ export interface InputCallbacks {
   onPointerHitGameOver?: (x: number, y: number) => boolean;
   onPointerHitPause?: (x: number, y: number) => boolean;
   isGameOverPhase?: () => boolean;
-  onTurnLeft: () => void;
-  onTurnRight: () => void;
+  onTurnLeft: (hard?: boolean) => void;
+  onTurnRight: (hard?: boolean) => void;
   onBoostChange: (held: boolean) => void;
   onBrakeChange: (held: boolean) => void;
   onStartOrRestart: () => boolean;
   onTogglePause: () => void;
   onCycleCamera?: () => void;
+  onActivateUtility?: () => void;
+  onGlanceChange?: (dir: -1 | 0 | 1) => void;
   onVisibilityPause?: () => void;
   onAnyGesture: () => void;
 }
@@ -34,6 +36,7 @@ export function attachInputController(
   const releaseHeldInputs = () => {
     callbacks.onBoostChange(false);
     callbacks.onBrakeChange(false);
+    callbacks.onGlanceChange?.(0);
     boostFromPointer = false;
     pointerDown = false;
     activePointerId = null;
@@ -77,9 +80,9 @@ export function attachInputController(
     }
 
     if (code === 'ArrowLeft' || key === 'a') {
-      callbacks.onTurnLeft();
+      callbacks.onTurnLeft(e.shiftKey);
     } else if (code === 'ArrowRight' || key === 'd') {
-      callbacks.onTurnRight();
+      callbacks.onTurnRight(e.shiftKey);
     } else if (code === 'ArrowUp' || key === 'w' || code === 'Space') {
       callbacks.onBoostChange(true);
     } else if (code === 'ArrowDown' || key === 's') {
@@ -88,8 +91,14 @@ export function attachInputController(
       callbacks.onStartOrRestart();
     } else if (key === 'p' || code === 'Escape') {
       callbacks.onTogglePause();
-    } else if (key === 'c') {
+    } else if (key === 'c' || key === '3') {
       callbacks.onCycleCamera?.();
+    } else if (key === 'f' || key === '7') {
+      callbacks.onActivateUtility?.();
+    } else if (key === 'q' || key === '4') {
+      callbacks.onGlanceChange?.(-1);
+    } else if (key === 'r' || key === '6') {
+      callbacks.onGlanceChange?.(1);
     }
   };
 
@@ -100,6 +109,8 @@ export function attachInputController(
       callbacks.onBoostChange(false);
     } else if (code === 'ArrowDown' || key === 's') {
       callbacks.onBrakeChange(false);
+    } else if (key === 'q' || key === '4' || key === 'r' || key === '6') {
+      callbacks.onGlanceChange?.(0);
     }
   };
 

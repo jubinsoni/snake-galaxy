@@ -7,7 +7,30 @@ export interface HexCoord {
 
 export type RoomTheme = 'inferno' | 'crimson' | 'cyber_teal' | 'violet_void' | 'dome_dusk';
 
-export type PowerUpKind = 'magnet' | 'shield' | 'overdrive';
+export type PowerUpKind =
+  | 'magnet'
+  | 'shield'
+  | 'overdrive'
+  | 'tunnel'
+  | 'hyperspace'
+  | 'extra_life';
+
+export type StoredUtilityKind = 'tunnel' | 'hyperspace' | 'shield';
+
+export interface SeekerEntity {
+  id: string;
+  kind: 'red' | 'green';
+  roomIndex: number;
+  side: 1 | -1;
+  x: number;
+  z: number;
+  y: number;
+  vx: number;
+  vz: number;
+  targetKey: string | null;
+  active: boolean;
+  respawnTimer: number;
+}
 
 export interface PowerUpPickup {
   id: string;
@@ -36,12 +59,15 @@ export interface RoomTile {
   elevation: number;
   colorOverride?: number;
   hasObstacle: boolean;
+  hasBreakableWall?: boolean;
+  speedCell?: 'fast' | 'slow';
   crystalActive: boolean;
   pathId: number;
   flashTimer: number;
   tileUnlocked: boolean;
   bottomKind?: TileKind;
   bottomHasObstacle?: boolean;
+  bottomHasBreakableWall?: boolean;
   bottomCrystalActive?: boolean;
   bottomFlashTimer?: number;
 }
@@ -74,7 +100,7 @@ export interface TrailSample {
   y?: number;
 }
 
-export type CrashReason = 'wall' | 'void' | 'self';
+export type CrashReason = 'wall' | 'void' | 'self' | 'timeout';
 
 export interface ActivePowerUpHud {
   kind: PowerUpKind;
@@ -114,6 +140,11 @@ export interface HudSnapshot {
   menuSubscreen: MenuSubscreen;
   objectiveBearing: number;
   surfaceSide: 1 | -1;
+  levelTimer: number;
+  lives: number;
+  storedUtility: StoredUtilityKind | null;
+  ngageCollected: boolean[];
+  cameraGlance: number;
 }
 
 export interface PlayablesBridge {

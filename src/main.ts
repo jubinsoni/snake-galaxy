@@ -217,13 +217,15 @@ function bootstrap(): void {
       toggleUserPause();
       return true;
     },
-    onTurnLeft: () => engine.queueTurn(-1),
-    onTurnRight: () => engine.queueTurn(1),
+    onTurnLeft: (hard) => engine.queueTurn(-1, hard),
+    onTurnRight: (hard) => engine.queueTurn(1, hard),
     onBoostChange: (held) => engine.setBoost(held),
     onBrakeChange: (held) => engine.setBrake(held),
     onStartOrRestart: startOrRestart,
     onTogglePause: toggleUserPause,
     onCycleCamera: () => engine.cycleCameraMode(),
+    onActivateUtility: () => engine.activateStoredUtility(),
+    onGlanceChange: (dir) => engine.setCameraGlance(dir),
     onVisibilityPause: () => {
       if (engine.phase === 'playing') {
         engine.setPaused(true);

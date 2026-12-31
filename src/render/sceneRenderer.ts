@@ -27,8 +27,10 @@ interface TileVisual {
   mesh: THREE.Mesh;
   mat: THREE.MeshLambertMaterial;
   obstacleMesh?: THREE.Mesh;
+  breakableMesh?: THREE.Mesh;
   crystalMesh?: THREE.Mesh;
   bottomObstacleMesh?: THREE.Mesh;
+  bottomBreakableMesh?: THREE.Mesh;
   bottomCrystalMesh?: THREE.Mesh;
   bridgeLine?: THREE.LineLoop;
   wireframeLine: THREE.LineLoop;
@@ -68,6 +70,7 @@ export class SceneRenderer {
   private tileVisuals = new Map<string, TileVisual>();
   private letterMeshes = new Map<number, THREE.Group>();
   private powerUpMeshes = new Map<string, THREE.Group>();
+  private seekerMeshes = new Map<string, THREE.Group>();
   private tileGroup = new THREE.Group();
   private snakeGroup = new THREE.Group();
   private effectsGroup = new THREE.Group();
@@ -83,6 +86,7 @@ export class SceneRenderer {
 
   private hexTileGeo: THREE.BufferGeometry;
   private obstacleGeo: THREE.BufferGeometry;
+  private breakableGeo: THREE.BufferGeometry;
   private crystalGeo: THREE.BufferGeometry;
   private hexOutlineGeo: THREE.BufferGeometry;
   private diamondWaveGeo: THREE.BufferGeometry;
@@ -92,6 +96,9 @@ export class SceneRenderer {
   private letterMat: THREE.MeshLambertMaterial;
   private bridgeLineMat: THREE.LineBasicMaterial;
   private obstacleMat: THREE.MeshLambertMaterial;
+  private breakableMat: THREE.MeshLambertMaterial;
+  private seekerMatRed: THREE.MeshLambertMaterial;
+  private seekerMatGreen: THREE.MeshLambertMaterial;
   private crystalMatBlue: THREE.MeshLambertMaterial;
   private crystalMatGreen: THREE.MeshLambertMaterial;
   private crystalMatYellow: THREE.MeshLambertMaterial;
@@ -187,6 +194,21 @@ export class SceneRenderer {
       emissive: 0x18001c,
       flatShading: true
     });
+    this.breakableMat = new THREE.MeshLambertMaterial({
+      color: 0xff5a18,
+      emissive: 0x581400,
+      flatShading: true
+    });
+    this.seekerMatRed = new THREE.MeshLambertMaterial({
+      color: 0xff2030,
+      emissive: 0x700008,
+      flatShading: true
+    });
+    this.seekerMatGreen = new THREE.MeshLambertMaterial({
+      color: 0x20ff60,
+      emissive: 0x006020,
+      flatShading: true
+    });
     this.crystalMatBlue = new THREE.MeshLambertMaterial({
       color: 0x4878ff,
       emissive: 0x2040c8,
@@ -244,6 +266,8 @@ export class SceneRenderer {
 
     this.hexTileGeo = this.createTwoRingHexTileGeometry(HEX_RADIUS * 0.94, 0.78, 0.09, -0.09);
     this.obstacleGeo = this.createFlatHexPrismGeometry(HEX_RADIUS * 0.9, 1.22, -0.08);
+    this.breakableGeo = new THREE.ConeGeometry(HEX_RADIUS * 0.62, 0.92, 4);
+    this.breakableGeo.translate(0, 0.42, 0);
     this.crystalGeo = this.createCrystalFinGeometry();
     this.hexOutlineGeo = this.createFlatHexLoopGeometry(HEX_RADIUS * 0.95);
     this.diamondWaveGeo = this.createDiamondLoopGeometry(1.0);
@@ -818,6 +842,9 @@ export class SceneRenderer {
     if (kind === 'letter_pad') return isLight ? 0x28e078 : 0x18a050;
     if (kind === 'bridge') return 0x2048e8;
 
+    if (kindOverride === undefined && tile.speedCell === 'fast') return 0x10d858;
+    if (kindOverride === undefined && tile.speedCell === 'slow') return 0xd81828;
+
     if (kindOverride === undefined && tile.colorOverride !== undefined) {
       return this.shadeHex(tile.colorOverride, parityFactor);
     }
@@ -861,9 +888,9 @@ export class SceneRenderer {
   private buildPowerUpMesh(kind: PowerUpKind): THREE.Group {
     const group = new THREE.Group();
     const coreMat =
-      kind === 'magnet'
+      kind === 'magnet' || kind === 'tunnel'
         ? this.powerUpMatMagnet
-        : kind === 'shield'
+        : kind === 'shield' || kind === 'extra_life'
         ? this.powerUpMatShield
         : this.powerUpMatOverdrive;
 
@@ -948,8 +975,10 @@ export class SceneRenderer {
           this.tileGroup.remove(vis.mesh);
           vis.mat.dispose();
           if (vis.obstacleMesh) this.tileGroup.remove(vis.obstacleMesh);
+          if (vis.breakableMesh) this.tileGroup.remove(vis.breakableMesh);
           if (vis.crystalMesh) this.tileGroup.remove(vis.crystalMesh);
           if (vis.bottomObstacleMesh) this.tileGroup.remove(vis.bottomObstacleMesh);
+          if (vis.bottomBreakableMesh) this.tileGroup.remove(vis.bottomBreakableMesh);
           if (vis.bottomCrystalMesh) this.tileGroup.remove(vis.bottomCrystalMesh);
           if (vis.bridgeLine) this.tileGroup.remove(vis.bridgeLine);
           this.tileGroup.remove(vis.wireframeLine);
@@ -1026,6 +1055,13 @@ export class SceneRenderer {
           this.tileGroup.add(obstacleMesh);
         }
 
+        let breakableMesh: THREE.Mesh | undefined;
+        if (tile.hasBreakableWall) {
+          breakableMesh = new THREE.Mesh(this.breakableGeo, this.breakableMat);
+          breakableMesh.position.set(pos.x, tile.elevation, pos.z);
+          this.tileGroup.add(breakableMesh);
+        }
+
         let crystalMesh: THREE.Mesh | undefined;
         if (tile.crystalActive) {
           const useSilver = (Math.abs(tile.q + tile.r) & 1) === 1;
@@ -1044,6 +1080,14 @@ export class SceneRenderer {
           bottomObstacleMesh.scale.set(1, -1, 1);
           bottomObstacleMesh.position.set(pos.x, tile.elevation - 0.09, pos.z);
           this.tileGroup.add(bottomObstacleMesh);
+        }
+
+        let bottomBreakableMesh: THREE.Mesh | undefined;
+        if (tile.bottomHasBreakableWall) {
+          bottomBreakableMesh = new THREE.Mesh(this.breakableGeo, this.breakableMat);
+          bottomBreakableMesh.scale.set(1, -1, 1);
+          bottomBreakableMesh.position.set(pos.x, tile.elevation - 0.09, pos.z);
+          this.tileGroup.add(bottomBreakableMesh);
         }
 
         let bottomCrystalMesh: THREE.Mesh | undefined;
@@ -1070,8 +1114,10 @@ export class SceneRenderer {
           mesh,
           mat,
           obstacleMesh,
+          breakableMesh,
           crystalMesh,
           bottomObstacleMesh,
+          bottomBreakableMesh,
           bottomCrystalMesh,
           bridgeLine,
           wireframeLine,
@@ -1118,9 +1164,17 @@ export class SceneRenderer {
             vis.obstacleMesh.visible = tile.hasObstacle;
             vis.obstacleMesh.position.set(pos.x, tile.elevation, pos.z);
           }
+          if (vis.breakableMesh) {
+            vis.breakableMesh.visible = Boolean(tile.hasBreakableWall);
+            vis.breakableMesh.position.set(pos.x, tile.elevation, pos.z);
+          }
           if (vis.bottomObstacleMesh) {
             vis.bottomObstacleMesh.visible = Boolean(tile.bottomHasObstacle);
             vis.bottomObstacleMesh.position.set(pos.x, tile.elevation - 0.09, pos.z);
+          }
+          if (vis.bottomBreakableMesh) {
+            vis.bottomBreakableMesh.visible = Boolean(tile.bottomHasBreakableWall);
+            vis.bottomBreakableMesh.position.set(pos.x, tile.elevation - 0.09, pos.z);
           }
           if (!activeObs) {
             this.applyTileFlashColor(
@@ -1327,10 +1381,40 @@ export class SceneRenderer {
       p.mesh.scale.setScalar(Math.max(0.1, p.life / p.maxLife));
     }
 
-    // Trailing chase camera smoothly tracking terrain elevation, C-key camera modes & 180° edge flip
+    // Sync roaming N-Gage AI Seekers
+    for (const [id, group] of this.seekerMeshes.entries()) {
+      if (!engine.seekers.some((s) => s.id === id)) {
+        this.effectsGroup.remove(group);
+        this.seekerMeshes.delete(id);
+      }
+    }
+    for (const sk of engine.seekers) {
+      let group = this.seekerMeshes.get(sk.id);
+      if (!group) {
+        group = new THREE.Group();
+        const core = new THREE.Mesh(
+          this.powerUpCoreGeo,
+          sk.kind === 'red' ? this.seekerMatRed : this.seekerMatGreen
+        );
+        const halo = new THREE.LineLoop(this.diamondWaveGeo, this.whiteLineMat);
+        halo.scale.setScalar(0.5);
+        halo.rotation.x = Math.PI / 2;
+        group.add(core);
+        group.add(halo);
+        this.effectsGroup.add(group);
+        this.seekerMeshes.set(sk.id, group);
+      }
+      group.visible = sk.active && sk.roomIndex === engine.currentRoomIndex;
+      if (group.visible) {
+        group.position.set(sk.x, sk.y + Math.sin(this.animTime * 5 + sk.x) * 0.08, sk.z);
+        group.rotation.y = this.animTime * 3.8;
+      }
+    }
+
+    // Trailing chase camera smoothly tracking terrain elevation, C-key camera modes, Q/R glance & 180° edge flip
     this.cameraYaw = lerpAngle(
       this.cameraYaw,
-      engine.headWorld.yaw,
+      engine.headWorld.yaw + engine.cameraGlance * 0.65,
       1 - Math.exp(-4.6 * Math.max(dt, 0.001))
     );
     const targetFlip = engine.surfaceSide === 1 ? 0 : Math.PI;

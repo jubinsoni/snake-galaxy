@@ -11,6 +11,8 @@ import type {
   PowerUpKind,
   PowerUpPickup,
   RoomTile,
+  SeekerEntity,
+  StoredUtilityKind,
   TrailSample
 } from '../types';
 import {
@@ -72,6 +74,12 @@ export class SnakeEngine {
   public bestRoomReached = 1;
   public currentRoomIndex = 0;
   public lettersCollected: boolean[] = [false, false, false, false, false, false];
+  public ngageCollected: boolean[] = [false, false, false, false, false];
+  public levelTimer = 90;
+  public lives = 1;
+  public storedUtility: StoredUtilityKind | null = null;
+  public cameraGlance = 0;
+  public seekers: SeekerEntity[] = [];
   public snakesBannerTimer = 0;
   public activeLetterIndex = 0;
   public popups: FloatingPopup[] = [];
@@ -116,6 +124,8 @@ export class SnakeEngine {
   private pathRemainingCounts = new Map<string, number>();
   private bottomPathRemainingCounts = new Map<string, number>();
   private surgeTimer = 0;
+  private speedCellTimer = 0;
+  private speedCellMult = 1;
   private flipCooldown = 0;
   private colorChainKind: RoomTile['kind'] | null = null;
   private colorChainCount = 0;
@@ -211,13 +221,73 @@ export class SnakeEngine {
     this.brakeHeld = held;
   }
 
-  public queueTurn(delta: -1 | 1): void {
+  public queueTurn(delta: -1 | 1, hardTurn = false): void {
     if (this.phase !== 'playing') return;
     if (this.turnQueue.length >= 2) return;
     // Flip turn sign on the underside so Left/Right always match screen-left/screen-right
     const adjusted = this.surfaceSide === 1 ? delta : (-delta as -1 | 1);
     this.turnQueue.push(adjusted);
+    // N-Gage Hard Turn (Shift / Key 2 + Left/Right): sharp 120° double-step hex turn
+    if (hardTurn && this.turnQueue.length < 2) {
+      this.turnQueue.push(adjusted);
+    }
     this.callbacks.onTurn?.();
+  }
+
+  public setCameraGlance(dir: -1 | 0 | 1): void {
+    this.cameraGlance = dir;
+  }
+
+  public activateStoredUtility(): boolean {
+    if (this.phase !== 'playing' || !this.storedUtility) return false;
+    const util = this.storedUtility;
+    this.storedUtility = null;
+    const hw = hexToWorld(this.headHex.q, this.headHex.r);
+    if (util === 'tunnel') {
+      this.surfaceSide = this.surfaceSide === 1 ? -1 : 1;
+      this.flipCooldown = 0.45;
+      this.turnQueue = [];
+      this.addPopup('TUNNEL!', this.surfaceSide === -1 ? 'UNDERSIDE' : 'TOP SIDE');
+      this.callbacks.onShockwave?.(hw.x, this.headElevation + (this.surfaceSide === 1 ? 0.06 : -0.14), hw.z, 'white');
+      this.callbacks.onRoomTransition?.();
+      return true;
+    }
+    if (util === 'hyperspace') {
+      const candidates: RoomTile[] = [];
+      for (const t of this.tiles.values()) {
+        if (
+          t.roomIndex === this.currentRoomIndex &&
+          t.kind !== 'bridge' &&
+          !t.hasObstacle &&
+          !t.hasBreakableWall &&
+          hexDistance(t, this.headHex) >= 4
+        ) {
+          candidates.push(t);
+        }
+      }
+      if (candidates.length > 0) {
+        const dest = candidates[Math.floor(Math.random() * candidates.length)];
+        const destW = hexToWorld(dest.q, dest.r);
+        this.headHex = { q: dest.q, r: dest.r };
+        this.nextHex = stepHex(this.headHex, this.heading);
+        this.headElevation = dest.elevation;
+        this.headWorld = { x: destW.x, z: destW.z, yaw: headingToYaw(this.heading) };
+        this.lastTrailPush = { x: destW.x, z: destW.z };
+        this.invulnTimer = Math.max(this.invulnTimer, 0.9);
+        this.addPopup('HYPERSPACE!', 'WARP');
+        this.callbacks.onShockwave?.(destW.x, dest.elevation + 0.08, destW.z, 'blue');
+        this.callbacks.onRoomTransition?.();
+        return true;
+      }
+    }
+    if (util === 'shield') {
+      this.activePowerUp = { kind: 'shield', remaining: 12, duration: 12 };
+      this.shieldActive = true;
+      this.addPopup('SHIELD', 'ACTIVE 12S');
+      this.callbacks.onPowerUp?.('shield');
+      return true;
+    }
+    return false;
   }
 
   public cycleCameraMode(): void {
@@ -242,6 +312,12 @@ export class SnakeEngine {
     this.roomName = getRoomMeta(cleanStartRoom).name;
     this.bestRoomReached = Math.max(this.bestRoomReached, this.roomNumber);
     this.lettersCollected = [false, false, false, false, false, false];
+    this.ngageCollected = [false, false, false, false, false];
+    this.levelTimer = 90;
+    this.lives = 1;
+    this.storedUtility = null;
+    this.cameraGlance = 0;
+    this.seekers = [];
     this.snakesBannerTimer = 0;
     this.activeLetterIndex = 0;
     this.popups = [];
@@ -266,6 +342,8 @@ export class SnakeEngine {
     this.pathRemainingCounts.clear();
     this.bottomPathRemainingCounts.clear();
     this.surgeTimer = 0;
+    this.speedCellTimer = 0;
+    this.speedCellMult = 1;
     this.flipCooldown = 0;
     this.colorChainKind = null;
     this.colorChainCount = 0;
@@ -331,6 +409,39 @@ export class SnakeEngine {
       for (const pu of room.powerUps) {
         this.powerUps.set(pu.id, pu);
       }
+      // Spawn roaming N-Gage AI Seekers (1 Red crystal stealer + 1 Green energy drainer) off spawn lane
+      const redHex = hexToWorld(origin.q - 3, origin.r - 3);
+      const greenHex = hexToWorld(origin.q + 3, origin.r - 1);
+      this.seekers.push(
+        {
+          id: `red:${idx}`,
+          kind: 'red',
+          roomIndex: idx,
+          side: 1,
+          x: redHex.x,
+          z: redHex.z,
+          y: 0.45,
+          vx: 0,
+          vz: 0,
+          targetKey: null,
+          active: true,
+          respawnTimer: 0
+        },
+        {
+          id: `green:${idx}`,
+          kind: 'green',
+          roomIndex: idx,
+          side: 1,
+          x: greenHex.x,
+          z: greenHex.z,
+          y: 0.45,
+          vx: 0,
+          vz: 0,
+          targetKey: null,
+          active: true,
+          respawnTimer: 0
+        }
+      );
       this.builtMaxRoomIndex = idx;
     }
   }
@@ -368,16 +479,26 @@ export class SnakeEngine {
 
     if (this.phase !== 'playing') return;
 
-    // Power-up, surge & invulnerability timers
+    // Power-up, surge, speed-cell, countdown timer & invulnerability timers
     if (this.invulnTimer > 0) {
       this.invulnTimer = Math.max(0, this.invulnTimer - dt);
     }
     if (this.surgeTimer > 0) {
       this.surgeTimer = Math.max(0, this.surgeTimer - dt);
     }
+    if (this.speedCellTimer > 0) {
+      this.speedCellTimer = Math.max(0, this.speedCellTimer - dt);
+      if (this.speedCellTimer <= 0) this.speedCellMult = 1;
+    }
     if (this.flipCooldown > 0) {
       this.flipCooldown = Math.max(0, this.flipCooldown - dt);
     }
+    this.levelTimer = Math.max(0, this.levelTimer - dt);
+    if (this.levelTimer <= 0) {
+      this.triggerCrash('timeout');
+      return;
+    }
+    this.updateSeekers(dt);
     if (this.activePowerUp) {
       this.activePowerUp.remaining = Math.max(0, this.activePowerUp.remaining - dt);
       if (this.activePowerUp.remaining <= 0) {
@@ -403,10 +524,13 @@ export class SnakeEngine {
       }
     }
 
-    // Boost, blue-surge & energy management
+    // Boost, blue-surge, speed-cell & energy management
     let speedMult = 1.0 + Math.min(0.45, this.currentRoomIndex * 0.06);
     if (this.surgeTimer > 0) {
       speedMult *= 1.18;
+    }
+    if (this.speedCellTimer > 0) {
+      speedMult *= this.speedCellMult;
     }
     if (this.boostHeld && this.boostEnergy > 0.02) {
       speedMult *= BOOST_MULT;
@@ -660,7 +784,51 @@ export class SnakeEngine {
       return;
     }
 
-    // Check purple obstacle wall on active surface face
+    // Check breakable pyramid wall on active surface face
+    const sideBreakable =
+      this.surfaceSide === 1
+        ? Boolean(enteredTile.hasBreakableWall)
+        : Boolean(enteredTile.bottomHasBreakableWall);
+    if (sideBreakable) {
+      if (this.surfaceSide === 1) enteredTile.hasBreakableWall = false;
+      else enteredTile.bottomHasBreakableWall = false;
+      const hw = hexToWorld(enteredTile.q, enteredTile.r);
+      this.callbacks.onShatter?.({
+        x: hw.x,
+        y: enteredTile.elevation + (this.surfaceSide === 1 ? 0.3 : -0.3),
+        z: hw.z,
+        color: 'crash',
+        count: 14
+      });
+      if (this.shieldActive || this.invulnTimer > 0) {
+        this.addScore(150 * this.multiplier);
+        this.addPopup('SMASH!', `+${150 * this.multiplier}`);
+      } else {
+        this.boostEnergy = Math.max(0, this.boostEnergy - 0.38);
+        this.snakeLength = Math.max(3, this.snakeLength - 2);
+        this.screenShake = 0.55;
+        this.addPopup('BREAK WALL', '-ENERGY');
+        if (this.snakeLength < 4) {
+          this.triggerCrash('wall');
+          return;
+        }
+      }
+    }
+
+    // Green / Red Speed Cells on floor
+    if (enteredTile.speedCell && this.surfaceSide === 1) {
+      if (enteredTile.speedCell === 'fast') {
+        this.speedCellMult = 1.3;
+        this.speedCellTimer = 1.25;
+        this.addPopup('SPEED UP', '+30%');
+      } else {
+        this.speedCellMult = 0.68;
+        this.speedCellTimer = 1.5;
+        this.addPopup('SLOW DOWN', '-32%');
+      }
+    }
+
+    // Check purple impenetrable obstacle wall on active surface face
     const sideObstacle =
       this.surfaceSide === 1 ? enteredTile.hasObstacle : Boolean(enteredTile.bottomHasObstacle);
     if (sideObstacle) {
@@ -752,30 +920,50 @@ export class SnakeEngine {
       }
     }
 
-    // Power-up pickup
+    // Power-up & utility pickup
     for (const pu of this.powerUps.values()) {
       if (!pu.collected && pu.q === this.headHex.q && pu.r === this.headHex.r) {
         pu.collected = true;
+        const hw = hexToWorld(enteredTile.q, enteredTile.r);
+        if (pu.kind === 'extra_life') {
+          this.lives += 1;
+          this.addScore(250 * this.multiplier);
+          this.addPopup('EXTRA SNAKE', '+1 LIFE');
+          this.callbacks.onPowerUp?.(pu.kind);
+          this.callbacks.onShockwave?.(hw.x, enteredTile.elevation + 0.08, hw.z, 'yellow');
+          break;
+        }
+        if (pu.kind === 'tunnel' || pu.kind === 'hyperspace') {
+          this.storedUtility = pu.kind;
+          this.addScore(100 * this.multiplier);
+          this.addPopup(pu.kind.toUpperCase(), 'PRESS F / 7');
+          this.callbacks.onPowerUp?.(pu.kind);
+          this.callbacks.onShockwave?.(hw.x, enteredTile.elevation + 0.08, hw.z, 'blue');
+          break;
+        }
         const duration = pu.kind === 'magnet' ? 8 : pu.kind === 'shield' ? 14 : 7;
         this.activePowerUp = { kind: pu.kind, remaining: duration, duration };
         this.shieldActive = pu.kind === 'shield';
+        if (pu.kind === 'shield' && !this.storedUtility) {
+          this.storedUtility = 'shield';
+        }
         const label =
           pu.kind === 'magnet' ? 'MAGNET' : pu.kind === 'shield' ? 'SHIELD' : 'OVERDRIVE';
         const sub =
           pu.kind === 'magnet' ? 'PULL CRYSTALS' : pu.kind === 'shield' ? 'SAFE HIT' : '2X SCORE';
         this.addPopup(label, `${sub} ${duration}S`);
         this.callbacks.onPowerUp?.(pu.kind);
-        const hw = hexToWorld(enteredTile.q, enteredTile.r);
         this.callbacks.onShockwave?.(hw.x, enteredTile.elevation + 0.08, hw.z, 'green');
         break;
       }
     }
 
-    // Check 3D Letter pickup
+    // Check 3D Letter pickup (advances both S-N-A-K-E-S and N-G-A-G-E bonus rows)
     const letter = this.letterPickups.get(enteredTile.roomIndex);
     if (letter && !letter.collected && letter.q === this.headHex.q && letter.r === this.headHex.r) {
       letter.collected = true;
       this.lettersCollected[letter.index] = true;
+      this.ngageCollected[letter.index % 5] = true;
       this.activeLetterIndex = letter.index;
       this.snakesBannerTimer = 2.4;
       const letterBonus = 1000 * this.multiplier;
@@ -783,6 +971,12 @@ export class SnakeEngine {
       this.evolutionProgress = Math.min(1, this.evolutionProgress + 0.35);
       const collectedCount = this.lettersCollected.filter(Boolean).length;
       this.addPopup(`LETTER ${letter.letter}`, `${collectedCount}/6 SNAKES`, `X${this.multiplier}`);
+      if (this.ngageCollected.every(Boolean)) {
+        this.lives += 1;
+        this.addScore(2500);
+        this.ngageCollected = [false, false, false, false, false];
+        this.addPopup('NGAGE', '+1 LIFE', '2500');
+      }
       if (this.lettersCollected.every(Boolean)) {
         this.addScore(5000);
         this.addPopup('SNAKES', '5000', 'BONUS');
@@ -838,7 +1032,87 @@ export class SnakeEngine {
     }
   }
 
+  private updateSeekers(dt: number): void {
+    const roomIdx = this.currentRoomIndex;
+    for (const sk of this.seekers) {
+      if (sk.roomIndex !== roomIdx) continue;
+      if (!sk.active) {
+        sk.respawnTimer -= dt;
+        if (sk.respawnTimer <= 0) {
+          sk.active = true;
+        }
+        continue;
+      }
+
+      // Steer gently toward head (green) or nearby crystal (red)
+      let targetX = this.headWorld.x;
+      let targetZ = this.headWorld.z;
+      if (sk.kind === 'red') {
+        let bestDist = Infinity;
+        for (const t of this.tiles.values()) {
+          if (t.roomIndex === roomIdx && t.crystalActive && t.q !== 0) {
+            const tw = hexToWorld(t.q, t.r);
+            const d = Math.hypot(tw.x - sk.x, tw.z - sk.z);
+            if (d < bestDist) {
+              bestDist = d;
+              targetX = tw.x;
+              targetZ = tw.z;
+              sk.targetKey = t.key;
+            }
+          }
+        }
+      }
+
+      const dx = targetX - sk.x;
+      const dz = targetZ - sk.z;
+      const dist = Math.hypot(dx, dz) || 1;
+      const speed = sk.kind === 'red' ? 1.15 : 0.9;
+      sk.x += (dx / dist) * speed * dt;
+      sk.z += (dz / dist) * speed * dt;
+      sk.y = this.headElevation + 0.48;
+
+      // Red seeker steals non-q0 crystals
+      if (sk.kind === 'red' && sk.targetKey) {
+        const tt = this.tiles.get(sk.targetKey);
+        if (tt && tt.crystalActive) {
+          const tw = hexToWorld(tt.q, tt.r);
+          if (Math.hypot(tw.x - sk.x, tw.z - sk.z) < 0.35) {
+            tt.crystalActive = false;
+            sk.targetKey = null;
+            this.addPopup('SEEKER', 'STOLE GEM');
+          }
+        }
+      }
+
+      // Snake head contact with seeker
+      if (Math.hypot(this.headWorld.x - sk.x, this.headWorld.z - sk.z) < 0.55) {
+        sk.active = false;
+        sk.respawnTimer = 8;
+        if (this.shieldActive || this.invulnTimer > 0) {
+          this.addScore(200 * this.multiplier);
+          this.addPopup('SEEKER', '+200');
+        } else if (sk.kind === 'green') {
+          this.boostEnergy = Math.max(0, this.boostEnergy - 0.25);
+          this.screenShake = 0.35;
+          this.addPopup('ENERGY DRAIN', '-BOOST');
+        } else {
+          this.comboCounter = Math.max(0, this.comboCounter - 1);
+          this.addPopup('RED SEEKER', 'REPELLED');
+        }
+      }
+    }
+  }
+
   private triggerCrash(reason: CrashReason): void {
+    // Extra Snake life saves the player from death (resets timer & grants brief invuln)
+    if (this.lives > 1 && reason !== 'void') {
+      this.lives -= 1;
+      this.invulnTimer = 1.6;
+      this.levelTimer = Math.max(this.levelTimer, 45);
+      this.screenShake = 0.7;
+      this.addPopup('EXTRA SNAKE', `${this.lives} LEFT`);
+      return;
+    }
     this.phase = 'gameover';
     this.crashReason = reason;
     this.screenShake = 1.0;
@@ -1008,7 +1282,12 @@ export class SnakeEngine {
       selectedStartRoomName: getRoomMeta(this.selectedStartRoom).name,
       menuSubscreen: this.menuSubscreen,
       objectiveBearing: this.computeObjectiveBearing(),
-      surfaceSide: this.surfaceSide
+      surfaceSide: this.surfaceSide,
+      levelTimer: this.levelTimer,
+      lives: this.lives,
+      storedUtility: this.storedUtility,
+      ngageCollected: [...this.ngageCollected],
+      cameraGlance: this.cameraGlance
     };
   }
 
