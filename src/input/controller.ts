@@ -7,8 +7,10 @@ export interface InputCallbacks {
   onMenuBack: () => boolean;
   onPointerHitTitle?: (x: number, y: number) => boolean;
   onPointerHitGameOver?: (x: number, y: number) => boolean;
+  onPointerHitPauseMenu?: (x: number, y: number) => boolean;
   onPointerHitPause?: (x: number, y: number) => boolean;
   isGameOverPhase?: () => boolean;
+  isPausedPhase?: () => boolean;
   onTurnLeft: (hard?: boolean) => void;
   onTurnRight: (hard?: boolean) => void;
   onBoostChange: (held: boolean) => void;
@@ -18,6 +20,8 @@ export interface InputCallbacks {
   onCycleCamera?: () => void;
   onActivateUtility?: () => void;
   onGlanceChange?: (dir: -1 | 0 | 1) => void;
+  onToggleClassicMode?: () => void;
+  onToggleGridMode?: () => void;
   onVisibilityPause?: () => void;
   onAnyGesture: () => void;
 }
@@ -99,6 +103,10 @@ export function attachInputController(
       callbacks.onGlanceChange?.(-1);
     } else if (key === 'r' || key === '6') {
       callbacks.onGlanceChange?.(1);
+    } else if (key === 'g') {
+      callbacks.onToggleGridMode?.();
+    } else if (key === 'm') {
+      callbacks.onToggleClassicMode?.();
     }
   };
 
@@ -134,7 +142,16 @@ export function attachInputController(
       return;
     }
 
-    // Hit-test precedence 3: Game Over buttons (Retry / Menu)
+    // Hit-test precedence 3: Pause menu buttons (Resume / Retry / Menu)
+    if (callbacks.isPausedPhase?.()) {
+      if (callbacks.onPointerHitPauseMenu?.(localX, localY)) {
+        return;
+      }
+      callbacks.onStartOrRestart();
+      return;
+    }
+
+    // Hit-test precedence 4: Game Over buttons (Retry / Menu)
     if (callbacks.isGameOverPhase?.()) {
       if (callbacks.onPointerHitGameOver?.(localX, localY)) {
         return;

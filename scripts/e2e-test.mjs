@@ -395,9 +395,26 @@ async function run() {
       pageA,
       (s) => s.phase === 'gameover',
       'phase === gameover on wall/void collision',
-      15000,
+      5000,
       50
-    );
+    ).catch(async () => {
+      // With safe opening & double-sided edge flips, align straight toward a pillar or locked exit
+      for (let i = 0; i < 30; i++) {
+        const cur = await pageA.evaluate(() => window.__GAME_DEBUG__.getSnapshot());
+        if (cur.phase === 'gameover') return cur;
+        if (cur.headHex.q > 0 && cur.heading !== 5) await pageA.keyboard.press('ArrowLeft');
+        else if (cur.headHex.q < 0 && cur.heading !== 1) await pageA.keyboard.press('ArrowRight');
+        else if (cur.headHex.q === 0 && cur.heading !== 0) await pageA.keyboard.press('ArrowRight');
+        await pageA.waitForTimeout(220);
+      }
+      return waitUntil(
+        pageA,
+        (s) => s.phase === 'gameover',
+        'phase === gameover after intentional steering',
+        5000,
+        50
+      );
+    });
     await pageA.keyboard.up('ArrowUp');
 
     assert.ok(

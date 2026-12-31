@@ -352,8 +352,8 @@ export function buildRoom(roomIndex: number, origin: HexCoord): RoomDefinition {
   // 4. Purple 3D Hex Obstacle Clusters (never blocking dq === 0 or letter pad or crystal paths)
   const obstacleClustersByArchetype: Record<number, Array<[number, number]>> = {
     0: [
-      [-1, 0],
-      [-1, -1],
+      [-3, -2],
+      [-4, -2],
       [2, 0],
       [2, -2],
       [-3, 1],

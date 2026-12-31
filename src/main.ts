@@ -159,6 +159,7 @@ function bootstrap(): void {
     isTitlePhase: () => engine.phase === 'title',
     isPlayingPhase: () => engine.phase === 'playing',
     isGameOverPhase: () => engine.phase === 'gameover',
+    isPausedPhase: () => engine.phase === 'paused',
     onMenuMove: (delta) => engine.menuMove(delta),
     onMenuAdjust: (delta) => engine.menuAdjust(delta),
     onMenuConfirm: () => {
@@ -171,6 +172,25 @@ function bootstrap(): void {
       return started;
     },
     onMenuBack: () => engine.menuBack(),
+    onPointerHitPauseMenu: (x, y) => {
+      const action = hudRenderer.hitTestPauseMenuAction(x, y);
+      if (!action) return false;
+      if (action === 'resume') {
+        lastTimestamp = performance.now();
+        engine.setPaused(false);
+        syncAudioGate();
+      } else if (action === 'retry') {
+        lastTimestamp = performance.now();
+        sceneRenderer.resetTransientVisuals();
+        engine.restart();
+        syncAudioGate();
+      } else {
+        engine.returnToMenu();
+        sceneRenderer.resetTransientVisuals();
+        syncAudioGate();
+      }
+      return true;
+    },
     onPointerHitGameOver: (x, y) => {
       const action = hudRenderer.hitTestGameOverAction(x, y);
       if (!action) return false;
@@ -226,6 +246,8 @@ function bootstrap(): void {
     onCycleCamera: () => engine.cycleCameraMode(),
     onActivateUtility: () => engine.activateStoredUtility(),
     onGlanceChange: (dir) => engine.setCameraGlance(dir),
+    onToggleClassicMode: () => engine.toggleClassicMode(),
+    onToggleGridMode: () => engine.toggleGridMode(),
     onVisibilityPause: () => {
       if (engine.phase === 'playing') {
         engine.setPaused(true);

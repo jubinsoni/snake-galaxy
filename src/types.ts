@@ -145,6 +145,8 @@ export interface HudSnapshot {
   storedUtility: StoredUtilityKind | null;
   ngageCollected: boolean[];
   cameraGlance: number;
+  classicMode: boolean;
+  gridMode: 'hex' | 'square';
 }
 
 export interface PlayablesBridge {

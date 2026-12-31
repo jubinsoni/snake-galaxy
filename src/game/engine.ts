@@ -79,6 +79,8 @@ export class SnakeEngine {
   public lives = 1;
   public storedUtility: StoredUtilityKind | null = null;
   public cameraGlance = 0;
+  public classicMode = false;
+  public gridMode: 'hex' | 'square' = 'hex';
   public seekers: SeekerEntity[] = [];
   public snakesBannerTimer = 0;
   public activeLetterIndex = 0;
@@ -124,6 +126,7 @@ export class SnakeEngine {
   private pathRemainingCounts = new Map<string, number>();
   private bottomPathRemainingCounts = new Map<string, number>();
   private surgeTimer = 0;
+  private hitStopTimer = 0;
   private speedCellTimer = 0;
   private speedCellMult = 1;
   private flipCooldown = 0;
@@ -238,6 +241,18 @@ export class SnakeEngine {
     this.cameraGlance = dir;
   }
 
+  public toggleClassicMode(): void {
+    this.classicMode = !this.classicMode;
+    this.addPopup('MODE', this.classicMode ? 'CLASSIC 42' : 'BRIDGE');
+    this.callbacks.onMenuMove?.();
+  }
+
+  public toggleGridMode(): void {
+    this.gridMode = this.gridMode === 'hex' ? 'square' : 'hex';
+    this.addPopup('GRID', this.gridMode.toUpperCase());
+    this.callbacks.onMenuMove?.();
+  }
+
   public activateStoredUtility(): boolean {
     if (this.phase !== 'playing' || !this.storedUtility) return false;
     const util = this.storedUtility;
@@ -342,6 +357,7 @@ export class SnakeEngine {
     this.pathRemainingCounts.clear();
     this.bottomPathRemainingCounts.clear();
     this.surgeTimer = 0;
+    this.hitStopTimer = 0;
     this.speedCellTimer = 0;
     this.speedCellMult = 1;
     this.flipCooldown = 0;
@@ -478,6 +494,12 @@ export class SnakeEngine {
     }
 
     if (this.phase !== 'playing') return;
+
+    // Brief 2-4 frame hit-stop freeze on heavy pyramid smashes for crisp physical weight
+    if (this.hitStopTimer > 0) {
+      this.hitStopTimer = Math.max(0, this.hitStopTimer - dt);
+      return;
+    }
 
     // Power-up, surge, speed-cell, countdown timer & invulnerability timers
     if (this.invulnTimer > 0) {
@@ -627,6 +649,12 @@ export class SnakeEngine {
     this.addScore(pts);
     this.boostEnergy = Math.min(1, this.boostEnergy + boostGain);
     this.evolutionProgress = Math.min(1, this.evolutionProgress + progStep);
+
+    // Rapid early multiplier ramp: every 3 consecutive crystals bumps X1 -> X2 -> X3 -> X4..X20
+    if (this.comboCounter > 0 && this.comboCounter % 3 === 0 && this.multiplier < MAX_MULTIPLIER) {
+      this.multiplier = Math.min(MAX_MULTIPLIER, this.multiplier + 1);
+      this.addPopup(`X${this.multiplier}!`, 'COMBO');
+    }
 
     // Track same-color crystal chain bonus (3+ in a row)
     if (activeKind.startsWith('path_')) {
@@ -802,12 +830,16 @@ export class SnakeEngine {
       });
       if (this.shieldActive || this.invulnTimer > 0) {
         this.addScore(150 * this.multiplier);
+        this.hitStopTimer = 0.045;
+        this.screenShake = 0.72;
         this.addPopup('SMASH!', `+${150 * this.multiplier}`);
       } else {
         this.boostEnergy = Math.max(0, this.boostEnergy - 0.38);
         this.snakeLength = Math.max(3, this.snakeLength - 2);
-        this.screenShake = 0.55;
-        this.addPopup('BREAK WALL', '-ENERGY');
+        this.addScore(100 * this.multiplier);
+        this.hitStopTimer = 0.045;
+        this.screenShake = 0.68;
+        this.addPopup('SMASH!', `+${100 * this.multiplier}`);
         if (this.snakeLength < 4) {
           this.triggerCrash('wall');
           return;
@@ -1000,6 +1032,37 @@ export class SnakeEngine {
 
   private checkUnlockExit(roomIndex: number): void {
     if (this.exitUnlocked || this.evolutionProgress < 1) return;
+    // Classic N-Gage Stage Clear mode: emptying/filling the Evolution bar immediately clears the stage up to Stage 42
+    if (this.classicMode) {
+      const timeBonus = Math.max(0, Math.round(this.levelTimer)) * 10 * this.multiplier;
+      this.addScore(timeBonus + 1000);
+      this.addPopup('STAGE CLEAR', `+${timeBonus}`, `STAGE ${Math.min(42, this.roomNumber + 1)}`);
+      this.callbacks.onRoomTransition?.();
+      const nextIdx = (roomIndex + 1) % 42;
+      this.currentRoomIndex = nextIdx;
+      this.roomNumber = nextIdx + 1;
+      this.roomName = getRoomMeta(nextIdx).name;
+      this.bestRoomReached = Math.max(this.bestRoomReached, this.roomNumber);
+      this.evolutionProgress = 0;
+      this.exitUnlocked = false;
+      this.levelTimer = 90;
+      this.roomTransitionTimer = 1.4;
+      this.ensureRoomBuilt(nextIdx);
+      this.ensureRoomBuilt(nextIdx + 1);
+      const origin = getRoomOriginForIndex(nextIdx);
+      this.headHex = { q: origin.q, r: origin.r + 2 };
+      this.heading = 0;
+      this.nextHex = stepHex(this.headHex, this.heading);
+      const spawnW = hexToWorld(this.headHex.q, this.headHex.r);
+      const spawnTile = this.tiles.get(hexKey(this.headHex.q, this.headHex.r));
+      this.headElevation = spawnTile?.elevation ?? 0;
+      this.headWorld = { x: spawnW.x, z: spawnW.z, yaw: headingToYaw(0) };
+      this.lastTrailPush = { x: spawnW.x, z: spawnW.z };
+      this.surfaceSide = 1;
+      this.invulnTimer = 0.8;
+      this.callbacks.onShockwave?.(spawnW.x, this.headElevation + 0.08, spawnW.z, 'white');
+      return;
+    }
     this.exitUnlocked = true;
     for (const tile of this.tiles.values()) {
       if (tile.roomIndex === roomIndex && tile.kind === 'bridge') {
@@ -1018,16 +1081,17 @@ export class SnakeEngine {
   }
 
   private addPopup(text: string, subText?: string, multText?: string): void {
+    // Keep queue compact and replace older low-priority messages cleanly so center screen never piles up
     this.popups.push({
       id: this.nextPopupId++,
       text,
       subText,
       multText,
       age: 0,
-      duration: 1.35,
+      duration: 1.05,
       screenOffsetY: 0
     });
-    if (this.popups.length > 5) {
+    if (this.popups.length > 2) {
       this.popups.shift();
     }
   }
@@ -1287,7 +1351,9 @@ export class SnakeEngine {
       lives: this.lives,
       storedUtility: this.storedUtility,
       ngageCollected: [...this.ngageCollected],
-      cameraGlance: this.cameraGlance
+      cameraGlance: this.cameraGlance,
+      classicMode: this.classicMode,
+      gridMode: this.gridMode
     };
   }
 

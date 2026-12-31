@@ -85,6 +85,7 @@ export class SceneRenderer {
   private particles: ShatterParticle[] = [];
 
   private hexTileGeo: THREE.BufferGeometry;
+  private squareTileGeo: THREE.BufferGeometry;
   private obstacleGeo: THREE.BufferGeometry;
   private breakableGeo: THREE.BufferGeometry;
   private crystalGeo: THREE.BufferGeometry;
@@ -265,6 +266,7 @@ export class SceneRenderer {
     this.powerUpWireMat = new THREE.LineBasicMaterial({ color: 0xffffff });
 
     this.hexTileGeo = this.createTwoRingHexTileGeometry(HEX_RADIUS * 0.94, 0.78, 0.09, -0.09);
+    this.squareTileGeo = this.createTwoRingPolyTileGeometry(4, HEX_RADIUS * 0.92, 0.78, 0.09, -0.09, Math.PI / 4);
     this.obstacleGeo = this.createFlatHexPrismGeometry(HEX_RADIUS * 0.9, 1.22, -0.08);
     this.breakableGeo = new THREE.ConeGeometry(HEX_RADIUS * 0.62, 0.92, 4);
     this.breakableGeo.translate(0, 0.42, 0);
@@ -277,6 +279,58 @@ export class SceneRenderer {
     this.buildShockwavePool();
     this.buildTransitionWireframes();
     this.buildParticlePool();
+  }
+
+  private createTwoRingPolyTileGeometry(
+    sides: number,
+    outerRadius: number,
+    innerRatio: number,
+    height: number,
+    baseY: number,
+    angleOffset = 0
+  ): THREE.BufferGeometry {
+    const innerRadius = outerRadius * innerRatio;
+    const yTop = baseY + height;
+    const yBot = baseY;
+    const positions: number[] = [];
+    const colors: number[] = [];
+    const pushTri = (
+      ax: number, ay: number, az: number, crA: number, cgA: number, cbA: number,
+      bx: number, by: number, bz: number, crB: number, cgB: number, cbB: number,
+      cx: number, cy: number, cz: number, crC: number, cgC: number, cbC: number
+    ) => {
+      positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+      colors.push(crA, cgA, cbA, crB, cgB, cbB, crC, cgC, cbC);
+    };
+    const innerPts: Array<[number, number]> = [];
+    const outerPts: Array<[number, number]> = [];
+    for (let i = 0; i < sides; i++) {
+      const a = angleOffset + (i * Math.PI * 2) / sides;
+      innerPts.push([Math.cos(a) * innerRadius, Math.sin(a) * innerRadius]);
+      outerPts.push([Math.cos(a) * outerRadius, Math.sin(a) * outerRadius]);
+    }
+    const rim = 0.08;
+    const side = 0.05;
+    for (let i = 0; i < sides; i++) {
+      const next = (i + 1) % sides;
+      const [ix0, iz0] = innerPts[i];
+      const [ix1, iz1] = innerPts[next];
+      const [ox0, oz0] = outerPts[i];
+      const [ox1, oz1] = outerPts[next];
+      pushTri(0, yTop, 0, 1, 1, 1, ix1, yTop, iz1, 1, 1, 1, ix0, yTop, iz0, 1, 1, 1);
+      pushTri(ix0, yTop, iz0, rim, rim, rim, ix1, yTop, iz1, rim, rim, rim, ox1, yTop, oz1, rim, rim, rim);
+      pushTri(ix0, yTop, iz0, rim, rim, rim, ox1, yTop, oz1, rim, rim, rim, ox0, yTop, oz0, rim, rim, rim);
+      pushTri(ox0, yTop, oz0, side, side, side, ox1, yTop, oz1, side, side, side, ox1, yBot, oz1, side, side, side);
+      pushTri(ox0, yTop, oz0, side, side, side, ox1, yBot, oz1, side, side, side, ox0, yBot, oz0, side, side, side);
+      pushTri(0, yBot, 0, 0.94, 0.94, 0.96, ix0, yBot, iz0, 0.94, 0.94, 0.96, ix1, yBot, iz1, 0.94, 0.94, 0.96);
+      pushTri(ix0, yBot, iz0, rim, rim, rim, ox1, yBot, oz1, rim, rim, rim, ix1, yBot, iz1, rim, rim, rim);
+      pushTri(ix0, yBot, iz0, rim, rim, rim, ox0, yBot, oz0, rim, rim, rim, ox1, yBot, oz1, rim, rim, rim);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+    return geo;
   }
 
   private createTwoRingHexTileGeometry(
@@ -1159,6 +1213,10 @@ export class SceneRenderer {
           }
         } else {
           const activeObs = isTop ? tile.hasObstacle : Boolean(tile.bottomHasObstacle);
+          const targetGeo = engine.gridMode === 'square' ? this.squareTileGeo : this.hexTileGeo;
+          if (vis.mesh.geometry !== targetGeo) {
+            vis.mesh.geometry = targetGeo;
+          }
           vis.mesh.visible = true;
           if (vis.obstacleMesh) {
             vis.obstacleMesh.visible = tile.hasObstacle;
