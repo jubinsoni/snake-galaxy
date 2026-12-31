@@ -125,6 +125,7 @@ export interface GpsSnapshot {
   headX: number;
   headZ: number;
   headYaw: number;
+  bodyPts: Array<{ x: number; z: number }>;
   letterX: number | null;
   letterZ: number | null;
   snakeLength: number;

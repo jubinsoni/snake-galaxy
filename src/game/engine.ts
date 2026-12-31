@@ -662,6 +662,7 @@ export class SnakeEngine {
 
     const pts = basePts * this.multiplier * scoreMult;
     this.addScore(pts);
+    this.snakeLength = Math.min(42, this.snakeLength + 1);
     this.boostEnergy = Math.min(1, this.boostEnergy + boostGain);
     this.evolutionProgress = Math.min(1, this.evolutionProgress + progStep);
 
@@ -1030,6 +1031,7 @@ export class SnakeEngine {
       this.snakesBannerTimer = 2.4;
       const letterBonus = 1000 * this.multiplier;
       this.addScore(letterBonus);
+      this.snakeLength = Math.min(42, this.snakeLength + 1);
       this.evolutionProgress = Math.min(1, this.evolutionProgress + 0.35);
       const collectedCount = this.lettersCollected.filter(Boolean).length;
       this.addPopup(`LETTER ${letter.letter}`, `${collectedCount}/6 SNAKES`, `X${this.multiplier}`);
@@ -1437,6 +1439,8 @@ export class SnakeEngine {
       letterZ = lw.z;
     }
 
+    const bodyPts = this.sampleSegmentPositions().map((s) => ({ x: s.x, z: s.z }));
+
     return {
       minX,
       maxX,
@@ -1446,6 +1450,7 @@ export class SnakeEngine {
       headX: this.headWorld.x,
       headZ: this.headWorld.z,
       headYaw: this.headWorld.yaw,
+      bodyPts,
       letterX,
       letterZ,
       snakeLength: this.snakeLength,

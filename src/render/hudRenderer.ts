@@ -1547,8 +1547,25 @@ export class HudRenderer {
       ctx.fill();
     }
 
-    // Draw snake live position + heading pointer
+    // Draw snake body trail inside the GPS map so actual snake size/curve is visible
     const [hx, hy] = toPx(gps.headX, gps.headZ);
+    if (gps.bodyPts.length > 0) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 70, 50, 0.9)';
+      ctx.lineWidth = Math.max(2.2, dotR * 1.45);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(hx, hy);
+      for (const pt of gps.bodyPts) {
+        const [bx, by] = toPx(pt.x, pt.z);
+        ctx.lineTo(bx, by);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Draw snake live position + heading pointer
     const arrowLen = Math.max(4.5, dotR * 2.5);
     const dx = Math.sin(gps.headYaw);
     const dz = -Math.cos(gps.headYaw);
@@ -1567,15 +1584,15 @@ export class HudRenderer {
     ctx.lineWidth = 1.0;
     ctx.stroke();
 
-    // Compact label bar underneath: snake size + active side
+    // Compact label bar underneath: bold snake length + active side
     const sideLabel = gps.surfaceSide === 1 ? 'TOP' : 'FLIP';
     this.drawHollowText(
       `LEN ${gps.snakeLength} ${sideLabel}`,
       x,
-      y + size + 5,
-      9,
-      gps.surfaceSide === 1 ? '#B8D8FF' : '#FF98E8',
-      1.0,
+      y + size + 4,
+      11,
+      gps.surfaceSide === 1 ? '#D8ECFF' : '#FFB0F0',
+      1.2,
       'left',
       0.1
     );
