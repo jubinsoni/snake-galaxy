@@ -90,7 +90,11 @@ export class SceneRenderer {
   private breakableGeo: THREE.BufferGeometry;
   private crystalGeo: THREE.BufferGeometry;
   private hexOutlineGeo: THREE.BufferGeometry;
+  private squareOutlineGeo: THREE.BufferGeometry;
   private diamondWaveGeo: THREE.BufferGeometry;
+  private starfield!: THREE.Points;
+  private ambientLight!: THREE.AmbientLight;
+  private dirLight!: THREE.DirectionalLight;
 
   // Hoisted shared geometries & materials (zero leaks, zero per-tile allocations)
   private letterBoxGeo: THREE.BufferGeometry;
@@ -178,13 +182,36 @@ export class SceneRenderer {
       this.renderer = null;
     }
 
-    // Calibrated Three.js r174 lighting for crisp retro flat-shaded palette
-    const ambient = new THREE.AmbientLight(0xffffff, 0.92);
-    this.scene.add(ambient);
+    // Calibrated Three.js r174 lighting for crisp retro flat-shaded palette + Top/Underside mood shift
+    this.ambientLight = new THREE.AmbientLight(0xffffff, 0.92);
+    this.scene.add(this.ambientLight);
 
-    const dirLight = new THREE.DirectionalLight(0xffffff, 2.65);
-    dirLight.position.set(-5, 16, 7);
-    this.scene.add(dirLight);
+    this.dirLight = new THREE.DirectionalLight(0xffffff, 2.65);
+    this.dirLight.position.set(-5, 16, 7);
+    this.scene.add(this.dirLight);
+
+    // Subtle parallax starfield dome for depth & spatial orientation during edge flips
+    const starCount = 260;
+    const starPositions = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount; i++) {
+      const r = 24 + Math.random() * 28;
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(2 * Math.random() - 1);
+      starPositions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+      starPositions[i * 3 + 1] = r * Math.cos(phi);
+      starPositions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+    const starMat = new THREE.PointsMaterial({
+      color: 0xb8d0ff,
+      size: 0.22,
+      transparent: true,
+      opacity: 0.65,
+      fog: false
+    });
+    this.starfield = new THREE.Points(starGeo, starMat);
+    this.scene.add(this.starfield);
 
     this.scene.add(this.tileGroup);
     this.scene.add(this.snakeGroup);
@@ -272,6 +299,7 @@ export class SceneRenderer {
     this.breakableGeo.translate(0, 0.42, 0);
     this.crystalGeo = this.createCrystalFinGeometry();
     this.hexOutlineGeo = this.createFlatHexLoopGeometry(HEX_RADIUS * 0.95);
+    this.squareOutlineGeo = this.createFlatSquareLoopGeometry(HEX_RADIUS * 0.94);
     this.diamondWaveGeo = this.createDiamondLoopGeometry(1.0);
 
     this.buildSnakePool();
@@ -279,6 +307,15 @@ export class SceneRenderer {
     this.buildShockwavePool();
     this.buildTransitionWireframes();
     this.buildParticlePool();
+  }
+
+  private createFlatSquareLoopGeometry(radius: number): THREE.BufferGeometry {
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i < 4; i++) {
+      const a = Math.PI / 4 + (i * Math.PI) / 2;
+      pts.push(new THREE.Vector3(Math.cos(a) * radius, 0, Math.sin(a) * radius));
+    }
+    return new THREE.BufferGeometry().setFromPoints(pts);
   }
 
   private createTwoRingPolyTileGeometry(
@@ -1186,6 +1223,11 @@ export class SceneRenderer {
       const inWireframeTransition = tile.roomIndex === this.clearedRoomWireframeIndex;
       const isTop = engine.surfaceSide === 1;
 
+      const targetOutlineGeo = engine.gridMode === 'square' ? this.squareOutlineGeo : this.hexOutlineGeo;
+      if (vis.wireframeLine.geometry !== targetOutlineGeo) {
+        vis.wireframeLine.geometry = targetOutlineGeo;
+      }
+
       if (inWireframeTransition) {
         vis.mesh.visible = false;
         if (vis.obstacleMesh) vis.obstacleMesh.visible = false;
@@ -1357,9 +1399,13 @@ export class SceneRenderer {
       }
     }
 
-    // Active tile white wireframe outlines beneath snake (6-tile pool synced with elevation & active face)
+    // Active tile white wireframe outlines beneath snake (6-tile pool synced with grid mode, elevation & active face)
+    const activeOutlineGeo = engine.gridMode === 'square' ? this.squareOutlineGeo : this.hexOutlineGeo;
     for (let i = 0; i < this.activeOutlinePool.length; i++) {
       const loop = this.activeOutlinePool[i];
+      if (loop.geometry !== activeOutlineGeo) {
+        loop.geometry = activeOutlineGeo;
+      }
       const key = engine.activeTileKeys[i];
       if (key) {
         const tile = engine.tiles.get(key);
@@ -1454,8 +1500,11 @@ export class SceneRenderer {
           this.powerUpCoreGeo,
           sk.kind === 'red' ? this.seekerMatRed : this.seekerMatGreen
         );
-        const halo = new THREE.LineLoop(this.diamondWaveGeo, this.whiteLineMat);
-        halo.scale.setScalar(0.5);
+        const halo = new THREE.Mesh(
+          this.powerUpRingGeo,
+          sk.kind === 'red' ? this.seekerMatRed : this.seekerMatGreen
+        );
+        halo.scale.setScalar(1.05);
         halo.rotation.x = Math.PI / 2;
         group.add(core);
         group.add(halo);
@@ -1501,12 +1550,24 @@ export class SceneRenderer {
       shakeY = (Math.random() - 0.5) * 0.28 * engine.screenShake;
     }
 
+    // Subtle parallax starfield follows camera center & distinguishes Top vs Underside lighting mood
+    this.starfield.position.set(engine.headWorld.x, engine.headElevation, engine.headWorld.z);
+    this.starfield.rotation.y = this.animTime * 0.015;
+    if (side === 1) {
+      this.ambientLight.color.setHex(0xffffff);
+      this.dirLight.color.setHex(0xffffff);
+    } else {
+      this.ambientLight.color.setHex(0xffe0f4);
+      this.dirLight.color.setHex(0xffc4ec);
+    }
+
     const camVert = Math.cos(this.flipAngle) * camHeightBase;
-    const camSideSwing = Math.sin(this.flipAngle) * 1.4;
+    const camSideSwing = Math.sin(this.flipAngle) * 1.9;
+    const camFlipPull = Math.sin(this.flipAngle) * 0.95;
     this.camera.position.set(
-      engine.headWorld.x - fwdX * backDist + rightX * camSideSwing + shakeX,
+      engine.headWorld.x - fwdX * (backDist + camFlipPull) + rightX * camSideSwing + shakeX,
       engine.headElevation + camVert + shakeY,
-      engine.headWorld.z - fwdZ * backDist + rightZ * camSideSwing
+      engine.headWorld.z - fwdZ * (backDist + camFlipPull) + rightZ * camSideSwing
     );
     this.camera.lookAt(
       engine.headWorld.x + fwdX * lookAhead,

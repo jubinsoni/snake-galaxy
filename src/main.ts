@@ -221,11 +221,14 @@ function bootstrap(): void {
       } else if (action === 'room_select') {
         engine.menuSelection = 1;
         startSelectedGame();
-      } else if (action === 'high_scores') {
+      } else if (action === 'mode_toggle') {
         engine.menuSelection = 2;
+        engine.toggleClassicMode();
+      } else if (action === 'high_scores') {
+        engine.menuSelection = 3;
         engine.menuConfirm();
       } else if (action === 'instructions') {
-        engine.menuSelection = 3;
+        engine.menuSelection = 4;
         engine.menuConfirm();
       } else if (action === 'back') {
         engine.menuBack();

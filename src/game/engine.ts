@@ -127,6 +127,7 @@ export class SnakeEngine {
   private bottomPathRemainingCounts = new Map<string, number>();
   private surgeTimer = 0;
   private hitStopTimer = 0;
+  private grazeCooldown = 0;
   private speedCellTimer = 0;
   private speedCellMult = 1;
   private flipCooldown = 0;
@@ -145,7 +146,7 @@ export class SnakeEngine {
 
   public menuMove(delta: -1 | 1): void {
     if (this.phase !== 'title' || this.menuSubscreen !== 'main') return;
-    this.menuSelection = (this.menuSelection + delta + 4) % 4;
+    this.menuSelection = (this.menuSelection + delta + 5) % 5;
     this.callbacks.onMenuMove?.();
   }
 
@@ -154,6 +155,9 @@ export class SnakeEngine {
     if (this.menuSelection === 1) {
       this.selectedStartRoom =
         (this.selectedStartRoom + delta + STARTER_ROOM_COUNT) % STARTER_ROOM_COUNT;
+      this.callbacks.onMenuMove?.();
+    } else if (this.menuSelection === 2) {
+      this.classicMode = !this.classicMode;
       this.callbacks.onMenuMove?.();
     }
   }
@@ -170,11 +174,16 @@ export class SnakeEngine {
       return true;
     }
     if (this.menuSelection === 2) {
-      this.menuSubscreen = 'high_scores';
+      this.classicMode = !this.classicMode;
       this.callbacks.onMenuMove?.();
       return false;
     }
     if (this.menuSelection === 3) {
+      this.menuSubscreen = 'high_scores';
+      this.callbacks.onMenuMove?.();
+      return false;
+    }
+    if (this.menuSelection === 4) {
       this.menuSubscreen = 'instructions';
       this.callbacks.onMenuMove?.();
       return false;
@@ -358,6 +367,7 @@ export class SnakeEngine {
     this.bottomPathRemainingCounts.clear();
     this.surgeTimer = 0;
     this.hitStopTimer = 0;
+    this.grazeCooldown = 0;
     this.speedCellTimer = 0;
     this.speedCellMult = 1;
     this.flipCooldown = 0;
@@ -507,6 +517,9 @@ export class SnakeEngine {
     }
     if (this.surgeTimer > 0) {
       this.surgeTimer = Math.max(0, this.surgeTimer - dt);
+    }
+    if (this.grazeCooldown > 0) {
+      this.grazeCooldown = Math.max(0, this.grazeCooldown - dt);
     }
     if (this.speedCellTimer > 0) {
       this.speedCellTimer = Math.max(0, this.speedCellTimer - dt);
@@ -929,6 +942,21 @@ export class SnakeEngine {
         this.callbacks.onRoomTransition?.();
         const hw = hexToWorld(enteredTile.q, enteredTile.r);
         this.callbacks.onShockwave?.(hw.x, enteredTile.elevation + 0.08, hw.z, 'white');
+      }
+    }
+
+    // Near-miss graze bonus: skimming adjacent purple pillar while boosting
+    if (this.boostHeld && this.grazeCooldown <= 0) {
+      for (const t of this.tiles.values()) {
+        if (t.roomIndex !== this.currentRoomIndex) continue;
+        const obs = this.surfaceSide === 1 ? t.hasObstacle : Boolean(t.bottomHasObstacle);
+        if (obs && hexDistance(t, this.headHex) === 1) {
+          this.grazeCooldown = 0.85;
+          const grazeBonus = 25 * this.multiplier;
+          this.addScore(grazeBonus);
+          this.addPopup('GRAZE', `+${grazeBonus}`);
+          break;
+        }
       }
     }
 

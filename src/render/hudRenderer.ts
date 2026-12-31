@@ -11,6 +11,7 @@ export type TitleHitAction =
   | 'room_prev'
   | 'room_next'
   | 'room_select'
+  | 'mode_toggle'
   | 'high_scores'
   | 'instructions'
   | 'back';
@@ -958,16 +959,16 @@ export class HudRenderer {
       return;
     }
 
-    // 1. Top-Left: Combo counter + Path Value + Countdown Timer + Extra Lives below it
-    this.drawHollowText(String(snap.comboCounter), padX, topY + 2, smallH, '#FFFFFF', lineW * 0.9, 'left', 0.18);
-    this.drawHollowText(String(snap.pathValue), padX, topY + smallH + 10, smallH, '#FFFFFF', lineW * 0.9, 'left', 0.18);
+    // 1. Top-Left: Labeled Combo/Gems counter + Path Value + Countdown Timer + Extra Lives below it
+    this.drawHollowText(`${snap.comboCounter} GEMS`, padX, topY + 2, smallH * 0.88, '#FFFFFF', lineW * 0.85, 'left', 0.14);
+    this.drawHollowText(`PATH ${snap.pathValue}`, padX, topY + smallH + 10, smallH * 0.78, '#C8D8FF', lineW * 0.8, 'left', 0.14);
     const secs = Math.max(0, Math.ceil(snap.levelTimer));
     const mm = String(Math.floor(secs / 60)).padStart(2, '0');
     const ss = String(secs % 60).padStart(2, '0');
     const timerColor = secs <= 15 ? '#FF5050' : '#88E0FF';
-    this.drawHollowText(`${mm}:${ss}`, padX, topY + smallH * 2 + 18, Math.max(11, Math.round(smallH * 0.78)), timerColor, 1.1, 'left', 0.14);
+    this.drawHollowText(`TIME ${mm}:${ss}`, padX, topY + smallH * 2 + 18, Math.max(10, Math.round(smallH * 0.72)), timerColor, 1.1, 'left', 0.12);
     if (snap.lives > 1) {
-      this.drawHollowText(`+${snap.lives - 1}`, padX, topY + smallH * 2.85 + 24, Math.max(10, Math.round(smallH * 0.72)), '#58FF68', 1.1, 'left', 0.12);
+      this.drawHollowText(`LIFE +${snap.lives - 1}`, padX, topY + smallH * 2.85 + 24, Math.max(10, Math.round(smallH * 0.68)), '#58FF68', 1.1, 'left', 0.1);
     }
 
     // 2. Top-Center: 6-digit zero-padded Score + blue Evolution Bar directly beneath
@@ -1253,12 +1254,16 @@ export class HudRenderer {
           label: `ROOM ${snap.selectedStartRoom + 1}: ${snap.selectedStartRoomName}`,
           action: 'room_select'
         },
+        {
+          label: snap.classicMode ? 'MODE: CLASSIC 42' : 'MODE: BRIDGE',
+          action: 'mode_toggle'
+        },
         { label: 'HIGH SCORES', action: 'high_scores' },
         { label: 'HOW TO PLAY', action: 'instructions' }
       ];
 
-      const startY = height * 0.31;
-      const rowStep = pillH + Math.max(12, Math.round(height * 0.022));
+      const startY = height * 0.27;
+      const rowStep = pillH + Math.max(10, Math.round(height * 0.018));
 
       for (let i = 0; i < items.length; i++) {
         const cy = startY + i * rowStep;
@@ -1805,15 +1810,22 @@ export class HudRenderer {
 
     this.drawHollowText(`BEST ${bestStr}`, width * 0.5, height * 0.63, labelH * 1.15, '#B8C8FF', 1.3, 'center', 0.18);
 
-    // Dynamic near-miss / new-best callout
+    // Dynamic near-miss / new-best / open-loop callout + Medal tier
+    const medal =
+      snap.score >= 2500 ? 'GOLD' : snap.score >= 1000 ? 'SILVER' : snap.score >= 300 ? 'BRONZE' : '';
+    const gapToBest = Math.max(0, snap.highScore - snap.score);
     const pctLeft = Math.round((1 - Math.min(1, snap.evolutionProgress)) * 100);
     const callout =
       snap.score > 0 && snap.score >= snap.highScore
-        ? 'NEW BEST!'
+        ? `NEW BEST!${medal ? `  ${medal}` : ''}`
+        : gapToBest > 0 && gapToBest <= 600
+        ? `${gapToBest} PTS FROM BEST!`
         : snap.exitUnlocked
         ? 'EXIT WAS OPEN!'
         : pctLeft <= 45
         ? `${pctLeft}% FROM EXIT!`
+        : medal
+        ? `MEDAL: ${medal}`
         : `MAX MULTIPLIER X${snap.multiplier}`;
     this.drawHollowText(
       callout,
