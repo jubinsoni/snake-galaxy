@@ -4,6 +4,8 @@ import type {
   FloatingPopup,
   GameDebugSnapshot,
   GamePhase,
+  GpsSnapshot,
+  GpsTileDot,
   HexCoord,
   HudSnapshot,
   LetterPickup,
@@ -1381,7 +1383,73 @@ export class SnakeEngine {
       ngageCollected: [...this.ngageCollected],
       cameraGlance: this.cameraGlance,
       classicMode: this.classicMode,
-      gridMode: this.gridMode
+      gridMode: this.gridMode,
+      gps: this.computeGpsSnapshot()
+    };
+  }
+
+  private computeGpsSnapshot(): GpsSnapshot {
+    const tiles: GpsTileDot[] = [];
+    const isTop = this.surfaceSide === 1;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+
+    for (const t of this.tiles.values()) {
+      if (t.roomIndex !== this.currentRoomIndex) continue;
+      if (t.kind === 'bridge' && !t.tileUnlocked) continue;
+      const w = hexToWorld(t.q, t.r);
+      if (w.x < minX) minX = w.x;
+      if (w.x > maxX) maxX = w.x;
+      if (w.z < minZ) minZ = w.z;
+      if (w.z > maxZ) maxZ = w.z;
+
+      const obs = isTop ? t.hasObstacle : Boolean(t.bottomHasObstacle);
+      const brk = isTop ? Boolean(t.hasBreakableWall) : Boolean(t.bottomHasBreakableWall);
+      const cry = isTop ? t.crystalActive : Boolean(t.bottomCrystalActive);
+      const kind: GpsTileDot['kind'] =
+        t.kind === 'bridge'
+          ? 'bridge'
+          : obs
+          ? 'obstacle'
+          : brk
+          ? 'breakable'
+          : cry
+          ? 'crystal'
+          : 'floor';
+      tiles.push({ x: w.x, z: w.z, kind });
+    }
+
+    if (!Number.isFinite(minX)) {
+      minX = -5;
+      maxX = 5;
+      minZ = -5;
+      maxZ = 5;
+    }
+
+    const letter = this.letterPickups.get(this.currentRoomIndex);
+    let letterX: number | null = null;
+    let letterZ: number | null = null;
+    if (letter && !letter.collected) {
+      const lw = hexToWorld(letter.q, letter.r);
+      letterX = lw.x;
+      letterZ = lw.z;
+    }
+
+    return {
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      tiles,
+      headX: this.headWorld.x,
+      headZ: this.headWorld.z,
+      headYaw: this.headWorld.yaw,
+      letterX,
+      letterZ,
+      snakeLength: this.snakeLength,
+      surfaceSide: this.surfaceSide
     };
   }
 

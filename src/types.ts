@@ -110,6 +110,27 @@ export interface ActivePowerUpHud {
 
 export type MenuSubscreen = 'main' | 'high_scores' | 'instructions';
 
+export interface GpsTileDot {
+  x: number;
+  z: number;
+  kind: 'floor' | 'obstacle' | 'breakable' | 'crystal' | 'bridge';
+}
+
+export interface GpsSnapshot {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  tiles: GpsTileDot[];
+  headX: number;
+  headZ: number;
+  headYaw: number;
+  letterX: number | null;
+  letterZ: number | null;
+  snakeLength: number;
+  surfaceSide: 1 | -1;
+}
+
 export interface HudSnapshot {
   phase: GamePhase;
   score: number;
@@ -147,6 +168,7 @@ export interface HudSnapshot {
   cameraGlance: number;
   classicMode: boolean;
   gridMode: 'hex' | 'square';
+  gps?: GpsSnapshot;
 }
 
 export interface PlayablesBridge {

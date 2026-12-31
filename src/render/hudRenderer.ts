@@ -1,4 +1,4 @@
-import type { HudSnapshot, PowerUpKind } from '../types';
+import type { GpsSnapshot, HudSnapshot, PowerUpKind } from '../types';
 
 type Polyline = ReadonlyArray<readonly [number, number]>;
 interface HollowGlyph {
@@ -1035,11 +1035,18 @@ export class HudRenderer {
       this.muteHitbox = { x: muteX - 6, y: muteY - 6, w: iconSize + 12, h: iconSize + 12 };
     }
 
-    // 4. Bottom-Left: Circular Sonar / Radar Dial with directional objective blip + Power-Up Icon Box
+    // 4. Bottom-Left: Circular Sonar / Radar Dial + Compact GPS Minimap & Snake Size readout above it
     const dialRadius = Math.max(20, Math.min(34, Math.round(minDim * 0.056)));
     const dialX = padX + dialRadius;
     const dialY = height - padX - dialRadius;
     this.drawRadarDial(dialX, dialY, dialRadius, snap.radarAngle, snap.objectiveBearing);
+
+    if (snap.gps && (snap.phase === 'playing' || snap.phase === 'paused')) {
+      const mapSize = Math.max(62, Math.min(92, Math.round(minDim * 0.165)));
+      const mapX = padX;
+      const mapY = dialY - dialRadius - mapSize - 22;
+      this.drawGpsMinimap(mapX, mapY, mapSize, snap.gps);
+    }
 
     if (snap.activePowerUp) {
       const boxSize = Math.round(dialRadius * 1.9);
@@ -1488,6 +1495,90 @@ export class HudRenderer {
       ctx.arc(x + size * 0.56, y + size * 0.5, size * 0.28, -Math.PI * 0.35, Math.PI * 0.35);
       ctx.stroke();
     }
+    ctx.restore();
+  }
+
+  private drawGpsMinimap(x: number, y: number, size: number, gps: GpsSnapshot): void {
+    const ctx = this.ctx;
+    const pad = 6;
+    const inner = size - pad * 2;
+    const spanX = Math.max(1, gps.maxX - gps.minX);
+    const spanZ = Math.max(1, gps.maxZ - gps.minZ);
+    const scale = inner / Math.max(spanX, spanZ);
+    const offsetX = x + pad + (inner - spanX * scale) * 0.5;
+    const offsetZ = y + pad + (inner - spanZ * scale) * 0.5;
+    const toPx = (wx: number, wz: number): [number, number] => [
+      offsetX + (wx - gps.minX) * scale,
+      offsetZ + (wz - gps.minZ) * scale
+    ];
+
+    ctx.save();
+    ctx.fillStyle = gps.surfaceSide === 1 ? 'rgba(6, 12, 32, 0.78)' : 'rgba(24, 8, 28, 0.80)';
+    ctx.fillRect(x, y, size, size);
+    ctx.strokeStyle = gps.surfaceSide === 1 ? '#5890E8' : '#E068C8';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y, size, size);
+
+    // Draw room silhouette dots
+    const dotR = Math.max(1.5, scale * 0.34);
+    for (const t of gps.tiles) {
+      const [px, py] = toPx(t.x, t.z);
+      ctx.fillStyle =
+        t.kind === 'bridge'
+          ? '#60B8FF'
+          : t.kind === 'obstacle'
+          ? '#9820B8'
+          : t.kind === 'breakable'
+          ? '#FF6820'
+          : t.kind === 'crystal'
+          ? '#40A8FF'
+          : gps.surfaceSide === 1
+          ? 'rgba(180, 120, 60, 0.55)'
+          : 'rgba(150, 120, 185, 0.55)';
+      ctx.fillRect(px - dotR, py - dotR, dotR * 2, dotR * 2);
+    }
+
+    // Draw uncollected S-N-A-K-E-S letter marker
+    if (gps.letterX !== null && gps.letterZ !== null) {
+      const [lx, ly] = toPx(gps.letterX, gps.letterZ);
+      ctx.beginPath();
+      ctx.arc(lx, ly, Math.max(2.6, dotR * 1.4), 0, Math.PI * 2);
+      ctx.fillStyle = '#48FF68';
+      ctx.fill();
+    }
+
+    // Draw snake live position + heading pointer
+    const [hx, hy] = toPx(gps.headX, gps.headZ);
+    const arrowLen = Math.max(4.5, dotR * 2.5);
+    const dx = Math.sin(gps.headYaw);
+    const dz = -Math.cos(gps.headYaw);
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(hx, hy);
+    ctx.lineTo(hx + dx * arrowLen, hy + dz * arrowLen);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(hx, hy, Math.max(2.8, dotR * 1.55), 0, Math.PI * 2);
+    ctx.fillStyle = '#FF2828';
+    ctx.fill();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1.0;
+    ctx.stroke();
+
+    // Compact label bar underneath: snake size + active side
+    const sideLabel = gps.surfaceSide === 1 ? 'TOP' : 'FLIP';
+    this.drawHollowText(
+      `LEN ${gps.snakeLength} ${sideLabel}`,
+      x,
+      y + size + 5,
+      9,
+      gps.surfaceSide === 1 ? '#B8D8FF' : '#FF98E8',
+      1.0,
+      'left',
+      0.1
+    );
     ctx.restore();
   }
 
