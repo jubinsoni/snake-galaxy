@@ -35,7 +35,7 @@ export class RetroSynth {
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.isSoundActive ? 0.22 : 0;
+      this.masterGain.gain.value = this.isSoundActive ? 0.34 : 0;
       this.masterGain.connect(this.ctx.destination);
     } catch {
       this.ctx = null;
@@ -49,7 +49,7 @@ export class RetroSynth {
     try {
       const now = this.ctx.currentTime;
       this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(active ? 0.22 : 0, now, 0.015);
+      this.masterGain.gain.setValueAtTime(active ? 0.34 : 0, now);
       if (active && this.ctx.state === 'suspended') {
         void this.ctx.resume();
       } else if (!active && this.ctx.state === 'running') {

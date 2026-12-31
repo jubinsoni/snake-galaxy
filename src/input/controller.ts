@@ -9,6 +9,7 @@ export interface InputCallbacks {
   onPointerHitGameOver?: (x: number, y: number) => boolean;
   onPointerHitPauseMenu?: (x: number, y: number) => boolean;
   onPointerHitPause?: (x: number, y: number) => boolean;
+  onPointerHitMute?: (x: number, y: number) => boolean;
   isGameOverPhase?: () => boolean;
   isPausedPhase?: () => boolean;
   onTurnLeft: (hard?: boolean) => void;
@@ -130,6 +131,11 @@ export function attachInputController(
     const rect = target.getBoundingClientRect();
     const localX = e.clientX - rect.left;
     const localY = e.clientY - rect.top;
+
+    // Hit-test precedence 0: Mute/Unmute button on any screen
+    if (callbacks.onPointerHitMute?.(localX, localY)) {
+      return;
+    }
 
     // Hit-test precedence 1: Pause button during gameplay
     if (callbacks.isPlayingPhase() && callbacks.onPointerHitPause?.(localX, localY)) {

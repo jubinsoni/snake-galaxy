@@ -16,15 +16,17 @@ function bootstrap(): void {
 
   let sdkPaused = false;
   let contextLostPaused = false;
+  let userMuted = false;
   let lastTimestamp = performance.now();
   let boostWaveCooldown = 0;
 
   const isRuntimePaused = () => sdkPaused || contextLostPaused;
+  const isAudioEffectivelyEnabled = () => bridge.isAudioEnabled() && !userMuted;
 
   const syncAudioGate = () => {
     const paused = isRuntimePaused() || engine.phase === 'paused';
     synth.setPaused(paused);
-    synth.setAudioEnabled(bridge.isAudioEnabled());
+    synth.setAudioEnabled(isAudioEffectivelyEnabled());
   };
 
   const sceneRenderer = new SceneRenderer(
@@ -89,7 +91,7 @@ function bootstrap(): void {
   });
 
   bridge.onAudioChange((enabled) => {
-    synth.setAudioEnabled(enabled);
+    synth.setAudioEnabled(enabled && !userMuted);
   });
 
   bridge.onPause(() => {
@@ -235,6 +237,16 @@ function bootstrap(): void {
       }
       return true;
     },
+    onPointerHitMute: (x, y) => {
+      if (!hudRenderer.hitTestMuteButton(x, y)) return false;
+      userMuted = !userMuted;
+      synth.unlockFromGesture();
+      syncAudioGate();
+      if (!userMuted) {
+        synth.playMenuMove();
+      }
+      return true;
+    },
     onPointerHitPause: (x, y) => {
       if (!hudRenderer.hitTestPauseButton(x, y)) return false;
       toggleUserPause();
@@ -295,7 +307,7 @@ function bootstrap(): void {
     const w = root.clientWidth || window.innerWidth;
     const h = root.clientHeight || window.innerHeight;
     sceneRenderer.render(engine, dt);
-    hudRenderer.render(engine.getHudSnapshot(!bridge.isAudioEnabled()), w, h);
+    hudRenderer.render(engine.getHudSnapshot(!isAudioEffectivelyEnabled()), w, h);
 
     if (!firstFrameDone) {
       firstFrameDone = true;

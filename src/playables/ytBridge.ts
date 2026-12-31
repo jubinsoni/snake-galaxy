@@ -11,7 +11,9 @@ export function createPlayablesBridge(): PlayablesBridge {
   let audioEnabled = true;
 
   try {
-    if (yt?.system?.isAudioEnabled) {
+    // Only trust ytgame's mute state inside the real YouTube Playables host;
+    // outside Playables, the SDK stub returns false and silently mutes local browser play.
+    if (inPlayablesEnv && yt?.system?.isAudioEnabled) {
       audioEnabled = Boolean(yt.system.isAudioEnabled());
     }
   } catch {
@@ -23,7 +25,7 @@ export function createPlayablesBridge(): PlayablesBridge {
   const resumeListeners = new Set<() => void>();
 
   try {
-    if (yt?.system?.onAudioEnabledChange) {
+    if (inPlayablesEnv && yt?.system?.onAudioEnabledChange) {
       yt.system.onAudioEnabledChange((enabled: boolean) => {
         audioEnabled = Boolean(enabled);
         for (const cb of audioListeners) {

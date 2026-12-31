@@ -824,6 +824,7 @@ export class HudRenderer {
   private gameOverHitboxes: HitBox<GameOverHitAction>[] = [];
   private pauseMenuHitboxes: HitBox<PauseMenuHitAction>[] = [];
   private pauseHitbox: { x: number; y: number; w: number; h: number } | null = null;
+  private muteHitbox: { x: number; y: number; w: number; h: number } | null = null;
 
   constructor(container: HTMLElement) {
     this.canvas = document.createElement('canvas');
@@ -876,6 +877,12 @@ export class HudRenderer {
   public hitTestPauseButton(x: number, y: number): boolean {
     if (!this.pauseHitbox) return false;
     const b = this.pauseHitbox;
+    return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+  }
+
+  public hitTestMuteButton(x: number, y: number): boolean {
+    if (!this.muteHitbox) return false;
+    const b = this.muteHitbox;
     return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
   }
 
@@ -944,6 +951,7 @@ export class HudRenderer {
     this.gameOverHitboxes = [];
     this.pauseMenuHitboxes = [];
     this.pauseHitbox = null;
+    this.muteHitbox = null;
 
     const minDim = Math.min(width, height);
     const padX = Math.max(12, Math.round(width * 0.032));
@@ -1008,7 +1016,7 @@ export class HudRenderer {
       0.16
     );
 
-    // 3b. Compact Pause [||] button & Mute badge in top-right corner
+    // 3b. Compact Pause [||] & always-clickable Mute/Unmute button in top-right corner
     if (snap.phase === 'playing' || snap.phase === 'paused') {
       const btnSize = Math.max(24, Math.min(34, Math.round(minDim * 0.056)));
       const btnX = width - padX - btnSize;
@@ -1016,12 +1024,15 @@ export class HudRenderer {
       this.drawPauseButton(btnX, btnY, btnSize, snap.phase === 'paused');
       this.pauseHitbox = { x: btnX - 6, y: btnY - 6, w: btnSize + 12, h: btnSize + 12 };
 
-      if (snap.audioMuted) {
-        this.drawMuteIcon(btnX - btnSize - 8, btnY, btnSize);
-      }
-    } else if (snap.audioMuted) {
+      const muteX = btnX - btnSize - 8;
+      this.drawMuteIcon(muteX, btnY, btnSize, snap.audioMuted);
+      this.muteHitbox = { x: muteX - 6, y: btnY - 6, w: btnSize + 12, h: btnSize + 12 };
+    } else {
       const iconSize = Math.max(20, Math.min(28, Math.round(minDim * 0.05)));
-      this.drawMuteIcon(width - padX - iconSize, topY + 2, iconSize);
+      const muteX = width - padX - iconSize;
+      const muteY = topY + 2;
+      this.drawMuteIcon(muteX, muteY, iconSize, snap.audioMuted);
+      this.muteHitbox = { x: muteX - 6, y: muteY - 6, w: iconSize + 12, h: iconSize + 12 };
     }
 
     // 4. Bottom-Left: Circular Sonar / Radar Dial with directional objective blip + Power-Up Icon Box
@@ -1439,16 +1450,16 @@ export class HudRenderer {
     ctx.restore();
   }
 
-  private drawMuteIcon(x: number, y: number, size: number): void {
+  private drawMuteIcon(x: number, y: number, size: number, muted: boolean): void {
     const ctx = this.ctx;
     ctx.save();
-    ctx.strokeStyle = '#FF7070';
+    ctx.strokeStyle = muted ? '#FF7070' : '#7090D8';
     ctx.lineWidth = 1.6;
-    ctx.fillStyle = 'rgba(20, 8, 8, 0.72)';
+    ctx.fillStyle = muted ? 'rgba(20, 8, 8, 0.78)' : 'rgba(8, 16, 52, 0.78)';
     ctx.fillRect(x, y, size, size);
     ctx.strokeRect(x, y, size, size);
 
-    // Speaker cone + X slash
+    // Speaker cone
     ctx.strokeStyle = '#FFFFFF';
     ctx.beginPath();
     ctx.moveTo(x + size * 0.22, y + size * 0.4);
@@ -1460,13 +1471,23 @@ export class HudRenderer {
     ctx.closePath();
     ctx.stroke();
 
-    ctx.strokeStyle = '#FF5050';
-    ctx.beginPath();
-    ctx.moveTo(x + size * 0.64, y + size * 0.34);
-    ctx.lineTo(x + size * 0.84, y + size * 0.66);
-    ctx.moveTo(x + size * 0.84, y + size * 0.34);
-    ctx.lineTo(x + size * 0.64, y + size * 0.66);
-    ctx.stroke();
+    if (muted) {
+      ctx.strokeStyle = '#FF5050';
+      ctx.beginPath();
+      ctx.moveTo(x + size * 0.64, y + size * 0.34);
+      ctx.lineTo(x + size * 0.84, y + size * 0.66);
+      ctx.moveTo(x + size * 0.84, y + size * 0.34);
+      ctx.lineTo(x + size * 0.64, y + size * 0.66);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#58FF88';
+      ctx.beginPath();
+      ctx.arc(x + size * 0.56, y + size * 0.5, size * 0.16, -Math.PI * 0.35, Math.PI * 0.35);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x + size * 0.56, y + size * 0.5, size * 0.28, -Math.PI * 0.35, Math.PI * 0.35);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
